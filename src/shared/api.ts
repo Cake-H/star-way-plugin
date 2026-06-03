@@ -1,9 +1,23 @@
 import { API_PATHS } from "./config";
-import { handleFetchJson } from "./response";
+import { handleFetchJson, readResponseDto } from "./response";
+import type { ReadResponseDtoResult } from "./response";
+import type {
+  PluginAutofillPlanRequest,
+  PluginAutofillResumeContextVO,
+  PluginAutofillPlanTaskSnapshotVO,
+  PluginAutofillPlanTaskSubmitVO,
+  ResumeDetailVO,
+  ResumeListItemVO,
+} from "./pluginTypes";
+import { parseAutofillContextVo } from "./autofillContext";
+import { sanitizeAutofillPlanRequestForApi } from "./autofillPlanPayload";
 import type { AuthState, ResumePayload, SiteMappingRule, SmsLoginResultVO } from "./types";
-import { clearAuth, getAuth, setAuth } from "./storage";
+import { clearAuth, clearResumeSession, getAuth, setAuth } from "./storage";
 
 type FetchInit = RequestInit & { skipAuth?: boolean };
+
+/** 提交异步任务应较快返回 taskId */
+const AUTOFILL_TASK_SUBMIT_TIMEOUT_MS = 60_000;
 
 export async function apiFetch(
   path: string,
@@ -54,6 +68,7 @@ export async function logoutRemote(): Promise<void> {
   const auth = await getAuth();
   if (!auth.accessToken) {
     await clearAuth();
+    await clearResumeSession();
     return;
   }
   try {
@@ -61,12 +76,79 @@ export async function logoutRemote(): Promise<void> {
     await handleFetchJson<unknown>(res);
   } finally {
     await clearAuth();
+    await clearResumeSession();
   }
 }
 
-export async function fetchCurrentResume(): Promise<ResumePayload> {
-  const res = await apiFetch(API_PATHS.resumeCurrent, { method: "GET" });
-  return handleFetchJson<ResumePayload>(res);
+/** 我的简历列表 */
+export async function fetchResumeList(): Promise<ResumeListItemVO[]> {
+  const res = await apiFetch(API_PATHS.resumeList, { method: "GET" });
+  return handleFetchJson<ResumeListItemVO[]>(res);
+}
+
+/** 预览简历详情（只读） */
+export async function fetchResumeDetail(resumeId: number): Promise<ResumeDetailVO> {
+  const res = await apiFetch(API_PATHS.resumeDetail(resumeId), { method: "GET" });
+  return handleFetchJson<ResumeDetailVO>(res);
+}
+
+/** 一键填表前：云端各模块条数（与简历一致），供扩展展开动态块 */
+export async function fetchAutofillContext(
+  resumeId: number
+): Promise<PluginAutofillResumeContextVO> {
+  const res = await apiFetch(API_PATHS.resumeAutofillContext(resumeId), {
+    method: "GET",
+  });
+  const data = await handleFetchJson<unknown>(res);
+  return parseAutofillContextVo(data);
+}
+
+function isAbortError(e: unknown): boolean {
+  return (
+    (e instanceof DOMException && e.name === "AbortError") ||
+    (e instanceof Error && e.name === "AbortError")
+  );
+}
+
+/** 一键填表：提交异步任务（body 与同步 POST autofill-plan 相同） */
+export async function postAutofillPlanTask(
+  body: PluginAutofillPlanRequest,
+  options?: { timeoutMs?: number }
+): Promise<PluginAutofillPlanTaskSubmitVO> {
+  const timeoutMs = options?.timeoutMs ?? AUTOFILL_TASK_SUBMIT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const payload = sanitizeAutofillPlanRequestForApi(body);
+    const res = await apiFetch(API_PATHS.resumeAutofillPlanTasks, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return await handleFetchJson<PluginAutofillPlanTaskSubmitVO>(res);
+  } catch (e) {
+    if (isAbortError(e)) {
+      throw new Error(
+        `提交填表任务超时（${Math.round(timeoutMs / 1000)} 秒内无响应），请稍后重试。`
+      );
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 轮询异步任务状态；HTTP 200 且 code≠0 时返回 ok:false（勿抛） */
+export async function getAutofillPlanTask(
+  taskId: string,
+  init?: FetchInit
+): Promise<ReadResponseDtoResult<PluginAutofillPlanTaskSnapshotVO>> {
+  const res = await apiFetch(API_PATHS.resumeAutofillPlanTask(taskId), {
+    method: "GET",
+    ...init,
+  });
+  return readResponseDto<PluginAutofillPlanTaskSnapshotVO>(res);
 }
 
 export async function fetchMappings(): Promise<SiteMappingRule[]> {

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, build as viteBuild } from "vite";
 import { resolve } from "path";
 import { copyFileSync, mkdirSync, existsSync } from "fs";
 
@@ -12,13 +12,11 @@ export default defineConfig({
         popup: resolve(__dirname, "popup.html"),
         options: resolve(__dirname, "options.html"),
         background: resolve(__dirname, "src/background/service-worker.ts"),
-        content: resolve(__dirname, "src/content/content.ts"),
       },
       output: {
         entryFileNames: (chunk) => {
           const n = chunk.name ?? "";
           if (n === "background") return "background.js";
-          if (n === "content") return "content.js";
           return "assets/[name]-[hash].js";
         },
         chunkFileNames: "assets/[name]-[hash].js",
@@ -27,6 +25,14 @@ export default defineConfig({
     },
   },
   plugins: [
+    {
+      name: "content-iife-after-bundle",
+      async closeBundle() {
+        await viteBuild({
+          configFile: resolve(__dirname, "vite.content.config.ts"),
+        });
+      },
+    },
     {
       name: "copy-manifest",
       closeBundle() {

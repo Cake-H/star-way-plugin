@@ -59,3 +59,52 @@ export async function handleFetchJson<T>(res: Response): Promise<T> {
   }
   return unwrapResponseDto<T>(json);
 }
+
+/** 解析 ResponseDTO：HTTP 成功但 code≠0 时返回 ok:false，供轮询等场景使用 */
+export type ReadResponseDtoResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; msg: string; code?: number };
+
+export async function readResponseDto<T>(
+  res: Response
+): Promise<ReadResponseDtoResult<T>> {
+  const text = await res.text();
+  let json: unknown;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    if (!res.ok) {
+      return { ok: false, msg: text.trim() || `请求失败 (${res.status})` };
+    }
+    return { ok: false, msg: "响应不是合法 JSON" };
+  }
+  if (!res.ok) {
+    if (json && typeof json === "object") {
+      const msg = pickMessage(json as Record<string, unknown>);
+      if (msg) return { ok: false, msg };
+    }
+    return {
+      ok: false,
+      msg:
+        typeof json === "string" && json
+          ? json
+          : `请求失败 (${res.status})`,
+    };
+  }
+  if (json === null || typeof json !== "object") {
+    return { ok: true, data: json as T };
+  }
+  const o = json as Record<string, unknown>;
+  if (!looksLikeResponseDto(o)) {
+    return { ok: true, data: json as T };
+  }
+  if (!isBusinessSuccess(o)) {
+    const c = o.code;
+    return {
+      ok: false,
+      msg: pickMessage(o) || "请求失败",
+      code: typeof c === "number" ? c : undefined,
+    };
+  }
+  return { ok: true, data: (o.data as T) ?? (null as T) };
+}

@@ -1,0 +1,78 @@
+/**
+ * Shadow DOM（open）内控件无法用 document.querySelector 一条路径命中，
+ * 使用编码串在采集与回写两侧保持一致。
+ *
+ * 格式：__SA_SHADOW_V1__<hostSelectorBase64>|<innerSelectorBase64>
+ * hostSelector 可为普通 CSS，也可为嵌套的 __SA_SHADOW_V1__…（多层 shadow）。
+ */
+
+export const SHADOW_SELECTOR_PREFIX = "__SA_SHADOW_V1__";
+
+function utf8ToB64(s: string): string {
+  return btoa(unescape(encodeURIComponent(s)));
+}
+
+function b64ToUtf8(s: string): string {
+  return decodeURIComponent(escape(atob(s)));
+}
+
+export function encodeShadowSelector(hostSelector: string, innerSelector: string): string {
+  return `${SHADOW_SELECTOR_PREFIX}${utf8ToB64(hostSelector)}|${utf8ToB64(innerSelector)}`;
+}
+
+export function parseShadowSelector(sel: string): { host: string; inner: string } | null {
+  if (!sel.startsWith(SHADOW_SELECTOR_PREFIX)) return null;
+  const rest = sel.slice(SHADOW_SELECTOR_PREFIX.length);
+  const pipe = rest.indexOf("|");
+  if (pipe < 0) return null;
+  try {
+    const host = b64ToUtf8(rest.slice(0, pipe));
+    const inner = b64ToUtf8(rest.slice(pipe + 1));
+    return { host, inner };
+  } catch {
+    return null;
+  }
+}
+
+/** 在 document 或某一 shadowRoot 内解析选择器（含嵌套 shadow 编码） */
+export function querySelectorDeep(
+  root: Document | ShadowRoot,
+  selector: string
+): Element | null {
+  if (!selector.startsWith(SHADOW_SELECTOR_PREFIX)) {
+    try {
+      return root.querySelector(selector);
+    } catch {
+      return null;
+    }
+  }
+  const p = parseShadowSelector(selector);
+  if (!p) return null;
+  const hostEl = querySelectorDeep(root, p.host);
+  if (!(hostEl instanceof HTMLElement) || !hostEl.shadowRoot) return null;
+  const sr = hostEl.shadowRoot;
+  if (p.inner.startsWith(SHADOW_SELECTOR_PREFIX)) {
+    return querySelectorDeep(sr, p.inner);
+  }
+  try {
+    return sr.querySelector(p.inner);
+  } catch {
+    return null;
+  }
+}
+
+/** 从 shadowRoot 内向根回溯，生成可在 shadowRoot.querySelector 使用的路径 */
+export function pathWithinShadowRoot(el: Element, sr: ShadowRoot): string {
+  const segments: string[] = [];
+  let cur: Element | null = el;
+  while (cur && cur.parentNode !== sr) {
+    const parent = cur.parentElement;
+    if (!parent) break;
+    const tag = cur.tagName.toLowerCase();
+    const sameTag = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName);
+    const nth = sameTag.indexOf(cur) + 1;
+    segments.unshift(`${tag}:nth-of-type(${nth})`);
+    cur = parent;
+  }
+  return segments.join(" > ");
+}

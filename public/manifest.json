@@ -1,11 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "简历一键填入（开发版）",
+  "name": "智能投递助手（开发版）",
   "version": "0.1.0",
   "description": "云端简历库 + 一键填充招聘页；配合自建后端与 AI 服务使用。",
   "action": {
     "default_popup": "popup.html",
-    "default_title": "简历一键填入"
+    "default_title": "智能投递助手"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
   },
   "options_ui": {
     "page": "options.html",
@@ -19,11 +22,14 @@
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
-  "permissions": ["storage", "activeTab", "scripting", "alarms"],
+  "permissions": ["storage", "activeTab", "scripting", "alarms", "webNavigation", "sidePanel"],
   "host_permissions": [
+    "http://*/*",
+    "https://*/*",
     "http://localhost/*",
     "http://127.0.0.1/*",
     "https://api.example.com/*"
