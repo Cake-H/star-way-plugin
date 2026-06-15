@@ -6,6 +6,7 @@ import type {
   PluginAutofillResumeContextVO,
   PluginAutofillPlanTaskSnapshotVO,
   PluginAutofillPlanTaskSubmitVO,
+  PluginAutofillFeedbackRequest,
   ResumeDetailVO,
   ResumeListItemVO,
 } from "./pluginTypes";
@@ -176,4 +177,20 @@ export async function requestAiOptimize(body: {
     body: JSON.stringify(body),
   });
   return handleFetchJson<ResumePayload>(res);
+}
+
+/** 填写完成后上报各字段成功/失败反馈，后端可据此优化后续匹配策略（fire-and-forget） */
+export async function postAutofillFeedback(
+  body: PluginAutofillFeedbackRequest
+): Promise<void> {
+  try {
+    const res = await apiFetch(API_PATHS.resumeAutofillPlanFeedback, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    await handleFetchJson<unknown>(res);
+  } catch {
+    /* fire-and-forget：反馈失败不影响主流程 */
+  }
 }

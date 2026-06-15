@@ -17,12 +17,15 @@ const FIELD_ROW_SELECTORS = [
   ".resume-module",
   ".form-item",
   ".el-form-item",
+  ".el-form-item__content",
   ".ant-form-item",
   ".ant-row.ant-form-item",
   ".next-form-item",
   ".ivu-form-item",
   ".n-form-item",
+  ".n-form-item-blank",
   ".t-form__item",
+  ".t-form-item",
   ".van-field",
   ".uni-forms-item",
   ".arco-form-item",
@@ -32,10 +35,13 @@ const FIELD_ROW_SELECTORS = [
   ".semi-col",
   ".byted-form-item",
   ".byted-form-field",
+  ".byted-form-item-control",
   ".mtd-form-item",
   ".lion-form-field",
   "[class*='form-item']",
   "[class*='FormItem']",
+  "[class*='field-wrapper']",
+  "[class*='FieldWrapper']",
   ".ud-formily-item",
   "[data-form-field-id]",
   ".field-row",
@@ -55,12 +61,15 @@ const LABEL_WITHIN_ROW_SELECTORS = [
   ".next-form-item-label label",
   ".ivu-form-item-label",
   ".n-form-item-label",
+  ".n-form-item-label__text",
   ".t-form__label",
+  ".t-form-item__label",
   ".van-field__label",
   ".uni-forms-item__label",
   ".arco-form-item-label",
   ".semi-form-field-label",
   ".ud-formily-item-label",
+  ".byted-form-item-label",
   "[data-form-field-i18n-name]",
   "label:not(.ant-checkbox-wrapper):not(.ant-radio-wrapper)",
   "dt",
@@ -70,6 +79,8 @@ const LABEL_WITHIN_ROW_SELECTORS = [
   ".field-name",
   "[class*='formLabel']",
   "[class*='FormLabel']",
+  "[class*='form-item-label']",
+  "[class*='FormItemLabel']",
   "[class*='field-name']",
   ".control-label",
   "[class*='field-label']",
@@ -540,16 +551,23 @@ function inferInteractionMode(
   if (el.getAttribute("role") === "combobox") return "combobox_typeahead";
   const aa = (el.getAttribute("aria-autocomplete") || "").toLowerCase();
   if (aa === "list" || aa === "both") return "combobox_typeahead";
+  if (el.getAttribute("aria-haspopup") === "listbox") return "combobox_typeahead";
   if (
     el.closest(
-      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select'
+      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select'
     )
   )
     return "combobox_typeahead";
   if (
     el.closest(
-      '[class*="autosuggest"],[class*="AutoSuggest"],[class*="typeahead"],[class*="Typeahead"],[class*="Autocomplete"],[class*="CombBox"],[class*="select-search"],[class*="SelectSearch"],[class*="CombInput"]'
+      '[class*="autosuggest"],[class*="AutoSuggest"],[class*="typeahead"],[class*="Typeahead"],[class*="Autocomplete"],[class*="CombBox"],[class*="select-search"],[class*="SelectSearch"],[class*="CombInput"],[class*="SelectTrigger"],[class*="select-trigger"]'
     )
+  )
+    return "combobox_typeahead";
+  if (
+    el instanceof HTMLInputElement &&
+    el.readOnly &&
+    el.closest('[class*="select"], [class*="Select"], [class*="picker"], [class*="Picker"]')
   )
     return "combobox_typeahead";
   return undefined;
@@ -573,7 +591,7 @@ function inferDateCompoundSegment(el: HTMLInputElement): string | undefined {
 function inferDatePickerInteractionMode(el: HTMLInputElement): string | undefined {
   const t = (el.type || "text").toLowerCase();
   const inPickerShell = !!el.closest(
-    '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"]'
+    '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"]'
   );
   const ph = (el.getAttribute("placeholder") || "").trim();
   const hay = (
@@ -584,8 +602,11 @@ function inferDatePickerInteractionMode(el: HTMLInputElement): string | undefine
   const dateLike =
     inPickerShell ||
     t === "date" ||
-    /^(入学|毕业|开始|结束|出生|日期)/.test(ph) ||
-    /(入学|毕业|开始|结束|出生).{0,6}(时间|日期)/.test(hay);
+    t === "month" ||
+    /^(入学|毕业|开始|结束|出生|日期|时间)/.test(ph) ||
+    /^\d{4}[-/.]/.test(ph) ||
+    /请选择.{0,2}(日期|时间)/.test(ph) ||
+    /(入学|毕业|开始|结束|出生|入职|离职|生效|到期).{0,6}(时间|日期)/.test(hay);
   if (!dateLike) return undefined;
   return "date_picker";
 }

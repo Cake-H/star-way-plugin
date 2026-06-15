@@ -47,9 +47,34 @@ function isRoughlyVisible(el: HTMLElement): boolean {
   return true;
 }
 
+/** 伪下拉外壳选择器（Semi/Arco/Meituan/Ant/Element/TDesign/Naive 等） */
+const PSEUDO_SELECT_SHELL_SEL = [
+  '[role="combobox"]',
+  ".semi-select",
+  ".arco-select-single",
+  ".arco-select",
+  ".mtd-select",
+  ".lion-select",
+  ".ant-select",
+  ".el-select",
+  ".el-cascader",
+  ".t-select",
+  ".n-select",
+  ".n-base-selection",
+  ".byted-select",
+  ".ud-select",
+  "[class*='SelectTrigger']",
+  "[class*='select-trigger']",
+].join(",");
+
+/** 元素是否处在伪下拉（Semi/Arco 等 div 模拟的下拉框）内部 */
+function isInsidePseudoSelectShell(el: Element): boolean {
+  return !!el.closest(PSEUDO_SELECT_SHELL_SEL);
+}
+
 /**
- * 区号/证件类型等在左、真实号码在右时，DOM 里 select 常排在 input 前；
- * 若容器内既有 select 又有可输入的 input，应填「最后一个」text/tel/email/number 框，避免写进灰色下拉。
+ * 区号/证件类型等在左、真实号码在右时，DOM 里 select/伪下拉常排在 input 前；
+ * 若容器内既有下拉（原生或伪）又有可输入的 input，应填「最后一个」text/tel/email/number 框，避免写进灰色下拉。
  */
 export function pickPrimaryWritableControl(
   container: Element | null
@@ -77,24 +102,35 @@ export function pickPrimaryWritableControl(
   const textish = visible.filter((el) => {
     if (el instanceof HTMLTextAreaElement) return true;
     if (el instanceof HTMLSelectElement) return false;
+    // 排除伪下拉（Semi/Arco/Meituan 等）内的 input，它们属于"选择器"而非文本输入
+    if (isInsidePseudoSelectShell(el)) return false;
     const t = (el.type || "text").toLowerCase();
     return ["text", "tel", "email", "search", "url", "number", "password", ""].includes(t);
   });
 
   const selects = visible.filter((el) => el instanceof HTMLSelectElement);
+  const pseudoSelects = visible.filter(
+    (el) => !(el instanceof HTMLSelectElement) && isInsidePseudoSelectShell(el)
+  );
 
-  if (selects.length > 0 && textish.length > 0) {
+  if ((selects.length > 0 || pseudoSelects.length > 0) && textish.length > 0) {
     return textish[textish.length - 1]!;
   }
   if (textish.length > 0) return textish[0]!;
   if (selects.length > 0) return selects[0]!;
+  if (pseudoSelects.length > 0) return pseudoSelects[0]!;
   return visible[0] ?? null;
 }
 
-/** 仅当行内存在 select 时用智能挑选，避免在大模块上误选最后一个 input */
+/** 行内存在原生 select 或伪下拉时用智能挑选，避免误选第一个 input（常为下拉框） */
 function pickControlInFormRow(row: Element | null): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
   if (!row) return null;
-  if (row.querySelector("select")) return pickPrimaryWritableControl(row);
+  if (
+    row.querySelector("select") ||
+    row.querySelector(PSEUDO_SELECT_SHELL_SEL)
+  ) {
+    return pickPrimaryWritableControl(row);
+  }
   const q = row.querySelector(
     "input:not([type=hidden]):not([type=file]):not([type=button]):not([type=submit]), textarea, select"
   );
@@ -578,7 +614,15 @@ function needsCascadeSettle(a: PluginFieldAssignmentDto): boolean {
     return true;
   }
   const hay = `${a.labelText || ""} ${a.i18nLabel || ""}`;
-  return /学校|学院|专业|学历|实验室|项目名|项目角色/.test(hay);
+  return /学校|学院|专业|学历|实验室|项目名|项目角色|省|市|区|城市/.test(hay);
+}
+
+function cascadeSettleMs(a: PluginFieldAssignmentDto): number {
+  const hay = `${a.labelText || ""} ${a.i18nLabel || ""}`;
+  if (/学校|school/i.test(hay)) return 1200;
+  if (/省|province/i.test(hay)) return 1000;
+  if (/城市|市|city/i.test(hay)) return 800;
+  return 520;
 }
 
 /** 与后端 order 对齐；同 order 再按级联题面排序 */
@@ -683,11 +727,19 @@ const TYPEAHEAD_OPTION_SEL = [
   ".ant-select-item-option-content",
   ".mtd-select-item",
   ".lion-select-item",
+  ".el-select-dropdown__item",
+  ".el-cascader-node__label",
+  ".t-select-option",
+  ".n-base-select-option",
+  ".byted-select-option",
+  ".ud-select-option",
   "[class*='select-option']",
+  "[class*='select-item']",
+  "[class*='SelectItem']",
 ].join(",");
 
 const COMBOBOX_SHELL_SEL =
-  '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select';
+  '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="SelectTrigger"], [class*="select-trigger"]';
 
 function resolveAssignmentTarget(a: PluginFieldAssignmentDto): Element | null {
   return resolveVisibleFieldElement(
@@ -706,16 +758,15 @@ function inferInteractionModeFromElement(el: Element): string | null {
   if (!(ctrl instanceof HTMLInputElement)) return null;
   if (
     ctrl.closest(
-      '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, [class*="DatePicker"], [class*="date-picker"]'
+      '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .el-date-editor, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"]'
     )
   ) {
     return "date_picker";
   }
   if (
-    ctrl.closest(
-      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select'
-    ) ||
-    ctrl.getAttribute("role") === "combobox"
+    ctrl.closest(COMBOBOX_SHELL_SEL) ||
+    ctrl.getAttribute("role") === "combobox" ||
+    ctrl.getAttribute("aria-haspopup") === "listbox"
   ) {
     return "combobox_typeahead";
   }
@@ -834,9 +885,187 @@ const DATE_PANEL_CELL_SEL = [
   ".arco-picker-date",
   ".ant-picker-cell-inner",
   ".mtd-date-panel-cell",
+  ".el-date-table td",
+  ".el-date-table__row td",
+  ".t-date-picker__cell",
+  ".n-date-panel-date",
   "[class*='picker-cell']",
   "[class*='date-cell']",
 ].join(",");
+
+const DATE_PANEL_CONTAINER_SEL = [
+  ".semi-datepicker",
+  ".semi-datepicker-panel-container",
+  ".arco-picker-dropdown",
+  ".arco-picker-panel",
+  ".ant-picker-dropdown",
+  ".ant-picker-panel",
+  ".mtd-date-picker-dropdown",
+  ".el-date-picker",
+  ".el-picker-panel",
+  ".el-date-editor",
+  ".t-date-picker__panel",
+  ".n-date-panel",
+  "[class*='picker-dropdown']",
+  "[class*='picker-panel']",
+  "[class*='DatePicker']",
+].join(",");
+
+const DATE_PREV_BTN_SEL = [
+  ".semi-datepicker-navigation-left",
+  ".arco-picker-header-icon-prev",
+  ".arco-icon-left",
+  ".ant-picker-header-prev-btn",
+  ".ant-picker-header-super-prev-btn",
+  ".el-date-picker__header-btn.el-icon-arrow-left",
+  ".el-picker-panel__icon-btn.el-icon-arrow-left",
+  "[class*='picker-prev']",
+  "[class*='prev-btn']",
+  "button[aria-label='prev month']",
+  "button[aria-label='Previous month']",
+].join(",");
+
+const DATE_NEXT_BTN_SEL = [
+  ".semi-datepicker-navigation-right",
+  ".arco-picker-header-icon-next",
+  ".arco-icon-right",
+  ".ant-picker-header-next-btn",
+  ".ant-picker-header-super-next-btn",
+  ".el-date-picker__header-btn.el-icon-arrow-right",
+  ".el-picker-panel__icon-btn.el-icon-arrow-right",
+  "[class*='picker-next']",
+  "[class*='next-btn']",
+  "button[aria-label='next month']",
+  "button[aria-label='Next month']",
+].join(",");
+
+const DATE_HEADER_VALUE_SEL = [
+  ".semi-datepicker-navigation-month",
+  ".semi-datepicker-month",
+  ".arco-picker-header-value",
+  ".ant-picker-header-view",
+  ".el-date-picker__header-label",
+  ".el-picker-panel__header span",
+  ".t-date-picker__header-title",
+  ".n-date-panel-month__text",
+  "[class*='picker-header-value']",
+  "[class*='picker-header-view']",
+].join(",");
+
+const DATE_MONTH_CELL_SEL = [
+  ".semi-datepicker-month-main",
+  ".arco-picker-cell",
+  ".ant-picker-cell-inner",
+  ".el-month-table td",
+  ".t-date-picker__cell",
+  ".n-date-panel-month",
+  "[class*='month-cell']",
+].join(",");
+
+const DATE_CONFIRM_BTN_SEL = [
+  ".ant-picker-ok button",
+  ".arco-picker-footer-btn-wrapper .arco-btn-primary",
+  ".semi-datepicker-footer .semi-button-primary",
+  "[class*='picker-ok'] button",
+  "[class*='picker-confirm']",
+  "button:has-text('确定')",
+].join(",");
+
+const DATE_IN_VIEW_EXCLUDE = [
+  ".semi-datepicker-day-nextMonth",
+  ".semi-datepicker-day-prevMonth",
+  ".arco-picker-cell-disabled",
+  ".ant-picker-cell-disabled",
+];
+
+function findDatePanel(): HTMLElement | null {
+  const walkFind = (r: Document | ShadowRoot): HTMLElement | null => {
+    try {
+      const panels = r.querySelectorAll(DATE_PANEL_CONTAINER_SEL);
+      for (const p of panels) {
+        if (!(p instanceof HTMLElement)) continue;
+        const st = window.getComputedStyle(p);
+        if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0) {
+          return p;
+        }
+      }
+    } catch { /* ignore */ }
+    for (const el of r.querySelectorAll("*")) {
+      if (el instanceof HTMLElement && el.shadowRoot) {
+        const found = walkFind(el.shadowRoot);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walkFind(document);
+}
+
+function parsePanelYearMonth(panel: HTMLElement): { year: number; month: number } | null {
+  try {
+    const headerEls = panel.querySelectorAll(DATE_HEADER_VALUE_SEL);
+    for (const h of headerEls) {
+      const text = (h.textContent || "").replace(/\s+/g, " ").trim();
+      const m1 = text.match(/(\d{4})\s*[年/\-]\s*(\d{1,2})/);
+      if (m1) return { year: Number(m1[1]), month: Number(m1[2]) };
+      const m2 = text.match(/(\d{1,2})\s*月\s*(\d{4})/);
+      if (m2) return { year: Number(m2[2]), month: Number(m2[1]) };
+      const yearMatch = text.match(/(\d{4})/);
+      const monthMatch = text.match(/(\d{1,2})\s*月/);
+      if (yearMatch && monthMatch) return { year: Number(yearMatch[1]), month: Number(monthMatch[1]) };
+    }
+    const allText = (panel.textContent || "").replace(/\s+/g, " ");
+    const m3 = allText.match(/(\d{4})\s*[年/\-]\s*(\d{1,2})\s*月?/);
+    if (m3) return { year: Number(m3[1]), month: Number(m3[2]) };
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function navigateDatePanelTo(
+  panel: HTMLElement,
+  targetYear: number,
+  targetMonth: number
+): Promise<boolean> {
+  const maxSteps = 60;
+  let steps = 0;
+  while (steps < maxSteps) {
+    const cur = parsePanelYearMonth(panel);
+    if (!cur) return false;
+    if (cur.year === targetYear && cur.month === targetMonth) return true;
+
+    const diff = (targetYear - cur.year) * 12 + (targetMonth - cur.month);
+    if (diff === 0) return true;
+
+    const btnSel = diff > 0 ? DATE_NEXT_BTN_SEL : DATE_PREV_BTN_SEL;
+    let btn: HTMLElement | null = null;
+    try {
+      const found = panel.querySelector(btnSel);
+      if (found instanceof HTMLElement) btn = found;
+    } catch { /* ignore */ }
+    if (!btn) {
+      try {
+        const walkBtn = (r: Document | ShadowRoot): HTMLElement | null => {
+          const b = r.querySelector(btnSel);
+          if (b instanceof HTMLElement) return b;
+          for (const el of r.querySelectorAll("*")) {
+            if (el instanceof HTMLElement && el.shadowRoot) {
+              const f = walkBtn(el.shadowRoot);
+              if (f) return f;
+            }
+          }
+          return null;
+        };
+        btn = walkBtn(document);
+      } catch { /* ignore */ }
+    }
+    if (!btn) return false;
+
+    await humanClick(btn);
+    await sleep(200);
+    steps++;
+  }
+  return false;
+}
 
 function parseIsoLikeDate(raw: string): { y: number; m: number; d: number } | null {
   const s = raw.trim();
@@ -864,11 +1093,69 @@ function inputValueLooksLikeDate(el: HTMLInputElement, parts: { y: number; m: nu
   );
 }
 
+function isYearMonthOnly(val: string): boolean {
+  return /^\d{4}[-/.]\d{1,2}$/.test(val.trim());
+}
+
+function parseYearMonth(val: string): { y: number; m: number } | null {
+  const s = val.trim();
+  const mt = s.match(/^(\d{4})[-/.年](\d{1,2})/);
+  if (!mt) return null;
+  return { y: Number(mt[1]), m: Number(mt[2]) };
+}
+
+async function tryClickConfirmButton(): Promise<void> {
+  await sleep(100);
+  const walkConfirm = (r: Document | ShadowRoot): HTMLElement | null => {
+    try {
+      const btns = r.querySelectorAll("button");
+      for (const btn of btns) {
+        if (!(btn instanceof HTMLElement)) continue;
+        const t = (btn.textContent || "").trim();
+        if (t === "确定" || t === "确认" || t === "OK" || t === "ok") {
+          const st = window.getComputedStyle(btn);
+          if (st.display !== "none" && st.visibility !== "hidden") return btn;
+        }
+      }
+      const sel = r.querySelector(DATE_CONFIRM_BTN_SEL);
+      if (sel instanceof HTMLElement) return sel;
+    } catch { /* ignore */ }
+    for (const el of r.querySelectorAll("*")) {
+      if (el instanceof HTMLElement && el.shadowRoot) {
+        const f = walkConfirm(el.shadowRoot);
+        if (f) return f;
+      }
+    }
+    return null;
+  };
+  const confirmBtn = walkConfirm(document);
+  if (confirmBtn) {
+    await humanClick(confirmBtn);
+    await sleep(150);
+  }
+}
+
+function isDayCellInView(cell: HTMLElement): boolean {
+  for (const cls of DATE_IN_VIEW_EXCLUDE) {
+    if (cell.matches(cls) || cell.closest(cls)) return false;
+  }
+  if (cell.classList.contains("arco-picker-cell") && !cell.classList.contains("arco-picker-cell-in-view")) {
+    return false;
+  }
+  if (cell.classList.contains("ant-picker-cell") && !cell.classList.contains("ant-picker-cell-in-view")) {
+    return false;
+  }
+  return true;
+}
+
 async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
   const val = (a.value ?? "").trim();
   if (!val) return false;
-  const parts = parseIsoLikeDate(val);
-  if (!parts) return applyOneAssignmentCore(a);
+
+  const ymOnly = isYearMonthOnly(val);
+  const parts = ymOnly ? null : parseIsoLikeDate(val);
+  const ym = ymOnly ? parseYearMonth(val) : (parts ? { y: parts.y, m: parts.m } : null);
+  if (!ym && !parts) return applyOneAssignmentCore(a);
 
   const matched = resolveAssignmentTarget(a);
   if (!matched) return false;
@@ -878,92 +1165,152 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
 
   const pickerHost =
     ctrl.closest(
-      '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, [class*="DatePicker"], [class*="date-picker"]'
+      '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .el-date-editor, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"]'
     ) ?? ctrl;
 
   try {
     if (pickerHost instanceof HTMLElement) {
       pickerHost.scrollIntoView({ block: "center", behavior: "instant" });
-      pickerHost.click();
     }
-  } catch {
-    /* ignore */
-  }
-  await sleep(220);
-  try {
-    ctrl.focus({ preventScroll: true });
-  } catch {
-    /* ignore */
-  }
+  } catch { /* ignore */ }
 
-  const candidates = [
-    formatDateParts(parts, "-"),
-    formatDateParts(parts, "/"),
-    formatDateParts(parts, "."),
-    `${parts.y}年${parts.m}月${parts.d}日`,
-  ];
-  for (const text of candidates) {
-    setInputValue(ctrl, text);
-    await sleep(140);
-    if (inputValueLooksLikeDate(ctrl, parts)) {
-      try {
-        ctrl.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
-        );
-        ctrl.dispatchEvent(
-          new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true })
-        );
-      } catch {
-        /* ignore */
+  // Phase 1: Try direct text input (removing readonly temporarily if needed)
+  const wasReadonly = ctrl.readOnly;
+  if (wasReadonly) {
+    try { ctrl.readOnly = false; } catch { /* ignore */ }
+  }
+  try { ctrl.focus({ preventScroll: true }); } catch { /* ignore */ }
+
+  if (parts) {
+    const candidates = [
+      formatDateParts(parts, "-"),
+      formatDateParts(parts, "/"),
+      formatDateParts(parts, "."),
+      `${parts.y}年${parts.m}月${parts.d}日`,
+    ];
+    for (const text of candidates) {
+      setInputValue(ctrl, text);
+      await sleep(140);
+      if (inputValueLooksLikeDate(ctrl, parts)) {
+        pressKeyOn(ctrl, "Enter", "Enter");
+        try { ctrl.blur(); } catch { /* ignore */ }
+        if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
+        await sleep(120);
+        await tryClickConfirmButton();
+        markFilled(ctrl);
+        dismissDateOverlay();
+        if (await waitForFieldCommitted(ctrl, val, 2200)) return true;
+        return inputValueLooksLikeDate(ctrl, parts);
       }
-      try {
-        ctrl.blur();
-      } catch {
-        /* ignore */
-      }
-      await sleep(120);
-      markFilled(ctrl);
-      if (await waitForFieldCommitted(ctrl, val, 2200)) {
+    }
+  } else if (ym) {
+    const ymCandidates = [
+      `${ym.y}-${String(ym.m).padStart(2, "0")}`,
+      `${ym.y}/${String(ym.m).padStart(2, "0")}`,
+      `${ym.y}年${ym.m}月`,
+    ];
+    for (const text of ymCandidates) {
+      setInputValue(ctrl, text);
+      await sleep(140);
+      const curVal = (ctrl.value || "").trim();
+      if (curVal.includes(String(ym.y)) && curVal.includes(String(ym.m))) {
+        pressKeyOn(ctrl, "Enter", "Enter");
+        try { ctrl.blur(); } catch { /* ignore */ }
+        if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
+        await sleep(120);
+        await tryClickConfirmButton();
+        markFilled(ctrl);
         dismissDateOverlay();
         return true;
       }
-      dismissDateOverlay();
-      return inputValueLooksLikeDate(ctrl, parts);
     }
   }
+  if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
 
-  const dayNeedle = String(parts.d);
-  const cells: HTMLElement[] = [];
-  const walk = (r: Document | ShadowRoot) => {
+  // Phase 2: Open date panel and navigate + click
+  try {
+    if (pickerHost instanceof HTMLElement) {
+      await humanClick(pickerHost);
+    }
+  } catch { /* ignore */ }
+  await sleep(280);
+  try { ctrl.focus({ preventScroll: true }); } catch { /* ignore */ }
+  await sleep(120);
+
+  const panel = findDatePanel();
+  if (!panel) {
+    dismissDateOverlay();
+    return false;
+  }
+
+  if (ym) {
+    await navigateDatePanelTo(panel, ym.y, ym.m);
+  }
+
+  if (parts) {
+    // Find and click the day cell
+    const dayNeedle = String(parts.d);
+    const dayPadded = String(parts.d).padStart(2, "0");
+    const cells: HTMLElement[] = [];
     try {
-      r.querySelectorAll(DATE_PANEL_CELL_SEL).forEach((n) => {
+      panel.querySelectorAll(DATE_PANEL_CELL_SEL).forEach((n) => {
         if (n instanceof HTMLElement) cells.push(n);
       });
-    } catch {
-      /* ignore */
-    }
-    r.querySelectorAll("*").forEach((el) => {
-      if (el instanceof HTMLElement && el.shadowRoot) walk(el.shadowRoot);
-    });
-  };
-  walk(document);
+    } catch { /* ignore */ }
 
-  for (const cell of cells) {
-    const st = window.getComputedStyle(cell);
-    if (st.display === "none" || st.visibility === "hidden") continue;
-    const t = (cell.textContent || "").replace(/\s+/g, " ").trim();
-    if (t !== dayNeedle && t !== String(parts.d).padStart(2, "0")) continue;
-    try {
-      cell.click();
-    } catch {
-      continue;
+    if (cells.length === 0) {
+      const walkCells = (r: Document | ShadowRoot) => {
+        try {
+          r.querySelectorAll(DATE_PANEL_CELL_SEL).forEach((n) => {
+            if (n instanceof HTMLElement) cells.push(n);
+          });
+        } catch { /* ignore */ }
+        r.querySelectorAll("*").forEach((el) => {
+          if (el instanceof HTMLElement && el.shadowRoot) walkCells(el.shadowRoot);
+        });
+      };
+      walkCells(document);
     }
-    await sleep(160);
-    if (inputValueLooksLikeDate(ctrl, parts) || (ctrl.value || "").trim().length > 4) {
-      markFilled(ctrl);
-      dismissDateOverlay();
-      if (await waitForFieldCommitted(ctrl, val, 2200)) return true;
-      return inputValueLooksLikeDate(ctrl, parts);
+
+    for (const cell of cells) {
+      const st = window.getComputedStyle(cell);
+      if (st.display === "none" || st.visibility === "hidden") continue;
+      if (!isDayCellInView(cell)) continue;
+      const t = (cell.textContent || "").replace(/\s+/g, " ").trim();
+      if (t !== dayNeedle && t !== dayPadded) continue;
+      await humanClick(cell);
+      await sleep(200);
+      await tryClickConfirmButton();
+      if (inputValueLooksLikeDate(ctrl, parts) || (ctrl.value || "").trim().length > 4) {
+        markFilled(ctrl);
+        dismissDateOverlay();
+        if (await waitForFieldCommitted(ctrl, val, 2200)) return true;
+        return inputValueLooksLikeDate(ctrl, parts);
+      }
+    }
+  } else if (ymOnly && ym) {
+    // Year-month only: click the month cell
+    const monthCells: HTMLElement[] = [];
+    try {
+      panel.querySelectorAll(DATE_MONTH_CELL_SEL).forEach((n) => {
+        if (n instanceof HTMLElement) monthCells.push(n);
+      });
+    } catch { /* ignore */ }
+
+    const monthNeedle = String(ym.m);
+    const monthPadded = String(ym.m).padStart(2, "0");
+    for (const cell of monthCells) {
+      const st = window.getComputedStyle(cell);
+      if (st.display === "none" || st.visibility === "hidden") continue;
+      const t = (cell.textContent || "").replace(/\s+/g, " ").trim();
+      if (t === monthNeedle || t === monthPadded || t === `${ym.m}月` || t === `${monthPadded}月`) {
+        await humanClick(cell);
+        await sleep(200);
+        await tryClickConfirmButton();
+        markFilled(ctrl);
+        dismissDateOverlay();
+        return true;
+      }
     }
   }
 
@@ -1002,7 +1349,12 @@ function isDatePickerMode(a: PluginFieldAssignmentDto): boolean {
   const seg = `${a.targetRole || ""} ${a.compoundSegment || ""}`.toLowerCase();
   if (seg.includes("date_start") || seg.includes("date_end")) return true;
   const hint = `${a.labelText || ""} ${a.userHint || ""}`;
-  return /(入学|毕业|开始|结束).{0,4}(时间|日期)/.test(hint.replace(/\s+/g, ""));
+  if (/(入学|毕业|开始|结束|出生|入职|离职).{0,4}(时间|日期)/.test(hint.replace(/\s+/g, ""))) return true;
+  const val = (a.value ?? "").trim();
+  if (val && /^\d{4}[-/.]\d{1,2}([-/.]\d{1,2})?$/.test(val)) {
+    if (/时间|日期|date/i.test(hint)) return true;
+  }
+  return false;
 }
 
 const FORM_ERROR_HINT_SEL =
@@ -1051,7 +1403,77 @@ async function waitForFieldCommitted(
   return controlShowsExpected(ctrl, expected) && !fieldRowHasError(ctrl);
 }
 
-function collectVisibleOptions(): HTMLElement[] {
+function collectVisibleOptionsInContainer(container: Element): HTMLElement[] {
+  const hits: HTMLElement[] = [];
+  try {
+    container.querySelectorAll(TYPEAHEAD_OPTION_SEL).forEach((n) => {
+      if (n instanceof HTMLElement) hits.push(n);
+    });
+  } catch { /* ignore */ }
+  return hits.filter((o) => {
+    const st = window.getComputedStyle(o);
+    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
+      return false;
+    const t = normLabelText(o.textContent || "");
+    return t.length > 0 && t.length <= 120;
+  });
+}
+
+function collectVisibleOptions(nearCtrl?: HTMLInputElement): HTMLElement[] {
+  if (nearCtrl) {
+    const ariaControls = nearCtrl.getAttribute("aria-controls")?.trim();
+    if (ariaControls) {
+      const step = (r: Document | ShadowRoot): HTMLElement[] => {
+        try {
+          const lb = r.getElementById(ariaControls!);
+          if (lb) {
+            const items = collectVisibleOptionsInContainer(lb);
+            if (items.length > 0) return items;
+          }
+        } catch { /* ignore */ }
+        const out: HTMLElement[] = [];
+        r.querySelectorAll("*").forEach((el) => {
+          if (el instanceof HTMLElement && el.shadowRoot) {
+            out.push(...step(el.shadowRoot));
+          }
+        });
+        return out;
+      };
+      const found = step(document);
+      if (found.length > 0) return found;
+    }
+  }
+
+  const popups: HTMLElement[] = [];
+  const walkPopup = (r: Document | ShadowRoot) => {
+    try {
+      r.querySelectorAll(DROPDOWN_POPUP_SEL).forEach((n) => {
+        if (n instanceof HTMLElement) {
+          const st = window.getComputedStyle(n);
+          if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0) {
+            popups.push(n);
+          }
+        }
+      });
+    } catch { /* ignore */ }
+    r.querySelectorAll("*").forEach((el) => {
+      if (el instanceof HTMLElement && el.shadowRoot) walkPopup(el.shadowRoot);
+    });
+  };
+  walkPopup(document);
+
+  if (popups.length > 0) {
+    popups.sort((a, b) => {
+      const za = parseInt(window.getComputedStyle(a).zIndex || "0", 10) || 0;
+      const zb = parseInt(window.getComputedStyle(b).zIndex || "0", 10) || 0;
+      return zb - za;
+    });
+    for (const popup of popups) {
+      const items = collectVisibleOptionsInContainer(popup);
+      if (items.length > 0) return items;
+    }
+  }
+
   const hits: HTMLElement[] = [];
   const step = (r: Document | ShadowRoot) => {
     try {
@@ -1079,6 +1501,14 @@ function optionText(el: HTMLElement): string {
   return normLabelText(el.textContent || "");
 }
 
+function stripParens(s: string): string {
+  return s.replace(/[（(][^）)]*[）)]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function stripNumericSuffix(s: string): string {
+  return s.replace(/(年|月|日|天|个月|周)$/g, "").trim();
+}
+
 function scoreOptionLabel(text: string, target: string): number {
   const t = normLabelText(text);
   if (!t) return 0;
@@ -1088,6 +1518,24 @@ function scoreOptionLabel(text: string, target: string): number {
     if (t === v) best = Math.max(best, 100);
     else if (t.startsWith(v) || v.startsWith(t)) best = Math.max(best, 85);
     else if (t.includes(v) || v.includes(t)) best = Math.max(best, 70);
+  }
+  if (best < 80) {
+    const ts = stripParens(t);
+    const vs = stripParens(normLabelText(target));
+    if (ts && vs) {
+      if (ts === vs) best = Math.max(best, 90);
+      else if (ts.startsWith(vs) || vs.startsWith(ts)) best = Math.max(best, 78);
+    }
+  }
+  if (best < 70) {
+    const tn = stripNumericSuffix(t);
+    const vn = stripNumericSuffix(normLabelText(target));
+    if (tn && vn && tn === vn) best = Math.max(best, 75);
+  }
+  if (best < 65) {
+    const tCore = t.replace(/[\s\-_年月日]/g, "");
+    const vCore = normLabelText(target).replace(/[\s\-_年月日]/g, "");
+    if (tCore && vCore && tCore === vCore) best = Math.max(best, 80);
   }
   return best;
 }
@@ -1143,6 +1591,16 @@ async function humanClick(el: HTMLElement): Promise<void> {
   }
 }
 
+const DROPDOWN_POPUP_SEL =
+  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, [role="listbox"]';
+
+function hasVisibleOptions(): boolean {
+  return collectVisibleOptions().length > 0;
+}
+
+const INNER_INPUT_SEL =
+  '.ant-select-selection-search-input, .arco-select-view-input, .semi-select-filterable input, .el-select__input, .el-input__inner, .t-input__inner, .n-base-selection-input, input[role="combobox"]';
+
 async function openDropdownHost(
   hostEl: HTMLElement | null,
   ctrl: HTMLInputElement
@@ -1156,11 +1614,37 @@ async function openDropdownHost(
     await humanClick(hostEl);
     await sleep(180);
   }
+
+  if (hasVisibleOptions()) {
+    try { ctrl.focus({ preventScroll: true }); } catch { /* ignore */ }
+    return;
+  }
+
+  if (hostEl) {
+    const innerInput = hostEl.querySelector(INNER_INPUT_SEL);
+    if (innerInput instanceof HTMLElement && innerInput !== ctrl) {
+      try { innerInput.focus({ preventScroll: true }); } catch { /* ignore */ }
+      await humanClick(innerInput);
+      await sleep(180);
+      if (hasVisibleOptions()) return;
+    }
+  }
+
   try {
     ctrl.focus({ preventScroll: true });
   } catch {
     /* ignore */
   }
+
+  if (!hasVisibleOptions()) {
+    try {
+      ctrl.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window })
+      );
+    } catch { /* ignore */ }
+    await sleep(120);
+  }
+
   pressKeyOn(ctrl, "ArrowDown", "ArrowDown");
   await sleep(120);
 }
@@ -1179,7 +1663,7 @@ async function typeSearchPrefixes(
     typeInputSearchText(ctrl, prefixes[i]!);
     pressKeyOn(ctrl, "ArrowDown", "ArrowDown");
     await sleep(i === 0 ? 480 : 320);
-    const pick = pickBestOption(collectVisibleOptions(), val);
+    const pick = pickBestOption(collectVisibleOptions(ctrl), val);
     if (pick && scoreOptionLabel(optionText(pick), val) >= 80) break;
   }
 }
@@ -1187,15 +1671,16 @@ async function typeSearchPrefixes(
 async function waitAndPickOption(
   target: string,
   samples: string[] | null | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  ctrl?: HTMLInputElement
 ): Promise<HTMLElement | null> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const pick = pickBestOption(collectVisibleOptions(), target, samples);
+    const pick = pickBestOption(collectVisibleOptions(ctrl), target, samples);
     if (pick) return pick;
     await sleep(120);
   }
-  return pickBestOption(collectVisibleOptions(), target, samples);
+  return pickBestOption(collectVisibleOptions(ctrl), target, samples);
 }
 
 async function confirmDropdownSelection(ctrl: HTMLInputElement): Promise<void> {
@@ -1209,6 +1694,14 @@ async function confirmDropdownSelection(ctrl: HTMLInputElement): Promise<void> {
   } catch {
     /* ignore */
   }
+}
+
+function isDropdownLoading(): boolean {
+  const loadingSel = '.ant-select-dropdown .ant-spin, .arco-spin-loading, .semi-spin-wrapper, .el-select-dropdown__loading, [class*="select-loading"], [class*="SelectLoading"]';
+  try {
+    const el = document.querySelector(loadingSel);
+    return !!el;
+  } catch { return false; }
 }
 
 /**
@@ -1235,14 +1728,8 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   if (isFillMarked(ctrl)) return tryFillByLabelText(a.labelText, val);
 
   const hostEl =
-    ctrl.closest(
-      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select'
-    ) ??
-    (matched instanceof HTMLElement
-      ? matched.closest(
-          '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select'
-        )
-      : null);
+    ctrl.closest(COMBOBOX_SHELL_SEL) ??
+    (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
 
   const mode = (a.interactionMode || "").toLowerCase();
   const fixedSelect =
@@ -1250,11 +1737,10 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     mode === "composite_left_select" ||
     (ctrl.readOnly && !!hostEl);
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
-    await typeSearchPrefixes(ctrl, val, fixedSelect && attempt === 0);
-    const pick = await waitAndPickOption(val, a.optionLabelsSample, 2600);
+  const tryPickAndConfirm = async (): Promise<boolean> => {
+    let waitMs = 2600;
+    if (isDropdownLoading()) waitMs = 4000;
+    const pick = await waitAndPickOption(val, a.optionLabelsSample, waitMs, ctrl);
     if (pick) {
       await humanClick(pick);
       await sleep(140);
@@ -1262,13 +1748,89 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
       if (await waitForFieldCommitted(ctrl, val, 2800)) {
         markFilled(ctrl);
         dismissDateOverlay();
-        if (needsCascadeSettle(a)) await sleep(520);
+        if (needsCascadeSettle(a)) await sleep(800);
         return true;
       }
     }
-    await sleep(220);
+    return false;
+  };
+
+  // Attempt 1: click to open, no typing for fixed selects
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  if (fixedSelect) {
+    if (await tryPickAndConfirm()) return true;
   }
 
+  // Attempt 2: type full value to search
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await typeSearchPrefixes(ctrl, val, false);
+  if (await tryPickAndConfirm()) return true;
+  await sleep(220);
+
+  // Attempt 3: type short prefix only (2 chars)
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  if (val.length > 2) {
+    typeInputSearchText(ctrl, val.slice(0, 2));
+    await sleep(480);
+  }
+  if (await tryPickAndConfirm()) return true;
+  await sleep(220);
+
+  // Attempt 4: clear input, ArrowDown to show all, scroll search
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  typeInputSearchText(ctrl, "");
+  pressKeyOn(ctrl, "ArrowDown", "ArrowDown");
+  await sleep(300);
+  if (await tryPickAndConfirm()) return true;
+
+  // Attempt 5: try fallbackValues if provided
+  const fallbacks = a.fallbackValues?.filter((fv) => fv && fv.trim() !== val) ?? [];
+  for (const fbVal of fallbacks) {
+    const fb = fbVal.trim();
+    if (!fb) continue;
+
+    dismissDateOverlay();
+    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    typeInputSearchText(ctrl, fb);
+    await sleep(480);
+    const fbPick = await waitAndPickOption(fb, a.optionLabelsSample, 2600, ctrl);
+    if (fbPick) {
+      await humanClick(fbPick);
+      await sleep(140);
+      await confirmDropdownSelection(ctrl);
+      if (await waitForFieldCommitted(ctrl, fb, 2800)) {
+        markFilled(ctrl);
+        dismissDateOverlay();
+        if (needsCascadeSettle(a)) await sleep(800);
+        return true;
+      }
+    }
+
+    dismissDateOverlay();
+    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    if (fb.length > 2) {
+      typeInputSearchText(ctrl, fb.slice(0, 2));
+      await sleep(480);
+    }
+    const fbPick2 = await waitAndPickOption(fb, a.optionLabelsSample, 2000, ctrl);
+    if (fbPick2) {
+      await humanClick(fbPick2);
+      await sleep(140);
+      await confirmDropdownSelection(ctrl);
+      if (await waitForFieldCommitted(ctrl, fb, 2800)) {
+        markFilled(ctrl);
+        dismissDateOverlay();
+        if (needsCascadeSettle(a)) await sleep(800);
+        return true;
+      }
+    }
+  }
+
+  // Final fallback: direct text input
   setInputValue(ctrl, val);
   if (await waitForFieldCommitted(ctrl, val, 1600)) {
     markFilled(ctrl);
@@ -1305,7 +1867,7 @@ export async function applyOneAssignmentAsync(
     for (const sub of a.subAssignments) {
       const subA = subToAssignment(a, sub);
       if (await applyOneAssignmentAsync(subA)) any = true;
-      if (needsCascadeSettle(subA)) await sleep(420);
+      if (needsCascadeSettle(subA)) await sleep(cascadeSettleMs(subA));
     }
     return any;
   }
@@ -1331,7 +1893,7 @@ export async function applyOneAssignmentAsync(
     ) {
       await waitForFieldCommitted(ctrl, val, 1600);
     }
-    await sleep(needsCascadeSettle(a) ? 300 : 100);
+    await sleep(needsCascadeSettle(a) ? cascadeSettleMs(a) : 100);
   }
   return ok;
 }
@@ -1423,7 +1985,7 @@ export async function applyAutofillAssignmentsProgressive(
       assignment: a,
     });
     await sleep(pauseAfter);
-    const cascadePause = needsCascadeSettle(a) ? 420 : 0;
+    const cascadePause = needsCascadeSettle(a) ? cascadeSettleMs(a) : 0;
     if (index < total) await sleep(Math.max(0, opts.stepDelayMs) + cascadePause);
     else if (cascadePause > 0) await sleep(cascadePause);
   }

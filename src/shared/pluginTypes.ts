@@ -76,6 +76,8 @@ export type PluginSubAssignmentDto = {
   dataFormFieldId?: string | null;
   i18nLabel?: string | null;
   clientFieldKey?: string | null;
+  /** 快照采集的下拉候选项样本，用于自动点选确认 */
+  optionLabelsSample?: string[] | null;
 };
 
 export type PluginFieldAssignmentDto = {
@@ -107,6 +109,8 @@ export type PluginFieldAssignmentDto = {
   targetRole?: string | null;
   /** 快照采集的下拉候选项样本，用于自动点选确认 */
   optionLabelsSample?: string[] | null;
+  /** 后端返回的多个候选值（按优先级排序），主 value 匹配不到时依次尝试 */
+  fallbackValues?: string[];
 };
 
 /** 只读/验证码/附件等需人工项，与 {@link PluginAutofillPlanResultVO#blockedFields} 对齐 */
@@ -176,6 +180,8 @@ export type PluginAutofillResumeContextVO = {
   schemaVersion?: number | null;
   updatedAt?: string | null;
   moduleCounts?: PluginResumeModuleCountsVO | null;
+  /** 日期字段精度映射：selector → "year_month" | "full_date" 等 */
+  dateFieldPrecision?: Record<string, string> | null;
 };
 
 /** 与 {@link PluginAutofillResumeContextVO} 相同（历史命名） */
@@ -190,5 +196,24 @@ export type PluginAutofillPlanTaskSnapshotVO = {
   createdAtEpochMs: number;
   updatedAtEpochMs: number;
   result: PluginAutofillPlanResultVO | null;
+  /** 任务 RUNNING 期间推送的增量结果（确定性匹配先行，LLM 结果后续合并） */
+  partialResult?: PluginAutofillPlanResultVO | null;
   errorMessage: string | null;
+};
+
+/** 填写完成后上报给后端的反馈 */
+export type PluginAutofillFeedbackRequest = {
+  taskId: string;
+  fieldResults: PluginFieldFeedbackItem[];
+};
+
+export type PluginFieldFeedbackItem = {
+  selector: string;
+  success: boolean;
+  /** 实际写入的值 */
+  actualValue?: string | null;
+  /** 后端建议的值 */
+  expectedValue?: string | null;
+  /** 失败原因 */
+  failReason?: string | null;
 };

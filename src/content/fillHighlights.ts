@@ -18,10 +18,24 @@ const HIGHLIGHT_STYLE_TEXT = `
       50% { box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.55), 0 0 22px rgba(250, 204, 21, 0.35); }
     }
     .${CLS_FILL} {
-      animation: sa-af-fill-pulse 1.1s ease-in-out infinite;
+      animation: sa-af-fill-pulse 1.1s ease-in-out infinite !important;
+      outline: 3px solid #f59e0b !important;
+      outline-offset: 2px !important;
+      isolation: isolate;
     }
     .${CLS_FILL_DONE} {
       animation: none !important;
+      outline: 2px solid rgba(217, 119, 6, 0.95) !important;
+      outline-offset: 2px !important;
+      background-color: rgba(254, 243, 199, 0.14) !important;
+      isolation: isolate;
+    }
+    .${CLS_ERR} {
+      animation: none !important;
+      outline: 2px solid #dc2626 !important;
+      outline-offset: 2px !important;
+      background-color: rgba(254, 226, 226, 0.22) !important;
+      isolation: isolate;
     }
   `;
 
@@ -29,6 +43,51 @@ let lastPulseEl: HTMLElement | null = null;
 let pagehideBound = false;
 let lastShadowStyleWalkAt = 0;
 const SHADOW_STYLE_WALK_MIN_MS = 700;
+let cachedStyleSheet: CSSStyleSheet | null = null;
+let styleGuardObserver: MutationObserver | null = null;
+
+function getHighlightStyleSheet(): CSSStyleSheet | null {
+  if (cachedStyleSheet) return cachedStyleSheet;
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(HIGHLIGHT_STYLE_TEXT);
+    cachedStyleSheet = sheet;
+    return sheet;
+  } catch {
+    return null;
+  }
+}
+
+function tryAdoptStyleSheet(target: Document | ShadowRoot): boolean {
+  const sheet = getHighlightStyleSheet();
+  if (!sheet) return false;
+  try {
+    const existing = Array.from(target.adoptedStyleSheets);
+    if (!existing.includes(sheet)) {
+      target.adoptedStyleSheets = [...existing, sheet];
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureStyleGuard(): void {
+  if (styleGuardObserver) return;
+  styleGuardObserver = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const removed of m.removedNodes) {
+        if (removed instanceof HTMLStyleElement && removed.id === STYLE_ID) {
+          ensureHighlightStyles();
+          return;
+        }
+      }
+    }
+  });
+  try {
+    styleGuardObserver.observe(document.documentElement, { childList: true, subtree: true });
+  } catch { /* ignore */ }
+}
 
 function ensurePagehideCleanup(): void {
   if (pagehideBound) return;
@@ -48,11 +107,13 @@ function injectHighlightStylesAllOpenShadowRoots(): void {
     r.querySelectorAll("*").forEach((n) => {
       if (n instanceof HTMLElement && n.shadowRoot) {
         const sr = n.shadowRoot;
-        if (!sr.getElementById(STYLE_ID)) {
-          const s = document.createElement("style");
-          s.id = STYLE_ID;
-          s.textContent = HIGHLIGHT_STYLE_TEXT;
-          sr.insertBefore(s, sr.firstChild);
+        if (!tryAdoptStyleSheet(sr)) {
+          if (!sr.getElementById(STYLE_ID)) {
+            const s = document.createElement("style");
+            s.id = STYLE_ID;
+            s.textContent = HIGHLIGHT_STYLE_TEXT;
+            sr.insertBefore(s, sr.firstChild);
+          }
         }
         walk(sr);
       }
@@ -75,11 +136,14 @@ export function refreshAutofillHighlightShadowStyles(): void {
 }
 
 function ensureHighlightStyles(): void {
-  if (!document.getElementById(STYLE_ID)) {
-    const s = document.createElement("style");
-    s.id = STYLE_ID;
-    s.textContent = HIGHLIGHT_STYLE_TEXT;
-    document.documentElement.appendChild(s);
+  if (!tryAdoptStyleSheet(document)) {
+    if (!document.getElementById(STYLE_ID)) {
+      const s = document.createElement("style");
+      s.id = STYLE_ID;
+      s.textContent = HIGHLIGHT_STYLE_TEXT;
+      document.documentElement.appendChild(s);
+    }
+    ensureStyleGuard();
   }
   maybeInjectShadowRoots();
 }
@@ -91,11 +155,13 @@ function ensureShadowHighlightStylesForElement(el: HTMLElement): void {
   for (;;) {
     const root: Node = cur.getRootNode();
     if (!(root instanceof ShadowRoot)) break;
-    if (!root.getElementById(STYLE_ID)) {
-      const s = document.createElement("style");
-      s.id = STYLE_ID;
-      s.textContent = HIGHLIGHT_STYLE_TEXT;
-      root.insertBefore(s, root.firstChild);
+    if (!tryAdoptStyleSheet(root)) {
+      if (!root.getElementById(STYLE_ID)) {
+        const s = document.createElement("style");
+        s.id = STYLE_ID;
+        s.textContent = HIGHLIGHT_STYLE_TEXT;
+        root.insertBefore(s, root.firstChild);
+      }
     }
     const h = root.host;
     if (!h || !(h instanceof HTMLElement)) break;
@@ -119,6 +185,14 @@ function stripRingVisual(el: HTMLElement): void {
   }
 }
 
+function safeElevate(el: HTMLElement, zIndex: string): void {
+  const pos = window.getComputedStyle(el).position;
+  if (pos === "static") {
+    el.style.setProperty("position", "relative", "important");
+  }
+  el.style.setProperty("z-index", zIndex, "important");
+}
+
 function setActiveRing(el: HTMLElement): void {
   ensureShadowHighlightStylesForElement(el);
   stripRingVisual(el);
@@ -131,8 +205,7 @@ function setActiveRing(el: HTMLElement): void {
     "0 0 0 4px rgba(245, 158, 11, 0.55), 0 0 18px rgba(245, 158, 11, 0.4)",
     "important"
   );
-  el.style.setProperty("position", "relative", "important");
-  el.style.setProperty("z-index", "2147483645", "important");
+  safeElevate(el, "2147483645");
 }
 
 function setDoneRing(el: HTMLElement): void {
@@ -152,8 +225,7 @@ function setDoneRing(el: HTMLElement): void {
     "rgba(254, 243, 199, 0.14)",
     "important"
   );
-  el.style.setProperty("position", "relative", "important");
-  el.style.setProperty("z-index", "2147483644", "important");
+  safeElevate(el, "2147483644");
 }
 
 function setErrorRing(el: HTMLElement, title?: string): void {
@@ -173,8 +245,7 @@ function setErrorRing(el: HTMLElement, title?: string): void {
     "rgba(254, 226, 226, 0.22)",
     "important"
   );
-  el.style.setProperty("position", "relative", "important");
-  el.style.setProperty("z-index", "2147483644", "important");
+  safeElevate(el, "2147483644");
   if (title?.trim()) el.title = title.trim();
 }
 

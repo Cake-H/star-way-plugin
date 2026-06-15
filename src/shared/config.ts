@@ -25,6 +25,7 @@ export const API_PATHS = {
   resumeAutofillPlanTasks: `${RESUME}/autofill-plan/tasks`,
   resumeAutofillPlanTask: (taskId: string) =>
     `${RESUME}/autofill-plan/tasks/${encodeURIComponent(taskId)}`,
+  resumeAutofillPlanFeedback: `${RESUME}/autofill-plan/feedback`,
   mappingsList: `${PLUGIN_API_BASE}/mappings`,
   mappingsSave: `${PLUGIN_API_BASE}/mappings/save`,
   aiOptimize: `${PLUGIN_API_BASE}/ai/optimize`,

@@ -4,6 +4,7 @@ import {
   fetchResumeDetail,
   fetchResumeList,
   postAutofillPlanTask,
+  postAutofillFeedback,
 } from "../shared/api";
 import { normalizeAutofillModuleCounts } from "../shared/autofillContext";
 import {
@@ -102,6 +103,33 @@ async function consumeAutofillTaskCtx(
   if (chrome.storage.session?.remove) {
     try {
       await chrome.storage.session.remove(key);
+    } catch {
+      /* ignore */
+    }
+  }
+  return ctx;
+}
+
+/**
+ * 读取但不删除填表上下文（用于 partialResult 增量写回，task 仍在 RUNNING）。
+ */
+async function peekAutofillTaskCtx(
+  taskId: string
+): Promise<AutofillTaskFrameCtx | null> {
+  let ctx = autofillTaskFrameById.get(taskId) ?? null;
+  if (!ctx && chrome.storage.session?.get) {
+    try {
+      const bag = await chrome.storage.session.get(autofillCtxStorageKey(taskId));
+      const raw = bag[autofillCtxStorageKey(taskId)];
+      if (
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as AutofillTaskFrameCtx).tabId === "number" &&
+        typeof (raw as AutofillTaskFrameCtx).frameId === "number" &&
+        Array.isArray((raw as AutofillTaskFrameCtx).fields)
+      ) {
+        ctx = raw as AutofillTaskFrameCtx;
+      }
     } catch {
       /* ignore */
     }
@@ -381,7 +409,18 @@ type Msg =
       result: PluginAutofillPlanResultVO;
     }
   | { type: "AUTOFILL_RELEASE_TASK_CONTEXT"; taskId: string }
-  | { type: "AUTOFILL_BADGE_IDLE" };
+  | { type: "AUTOFILL_BADGE_IDLE" }
+  | {
+      type: "AUTOFILL_APPLY_PARTIAL";
+      taskId: string;
+      result: PluginAutofillPlanResultVO;
+      filledSelectors: string[];
+    }
+  | {
+      type: "AUTOFILL_SEND_FEEDBACK";
+      taskId: string;
+      fieldResults: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
+    };
 
 chrome.runtime.onMessage.addListener(
   (msg: Msg, _sender, sendResponse: (r: unknown) => void) => {
@@ -602,6 +641,65 @@ chrome.runtime.onMessage.addListener(
           } finally {
             await setAutofillBadgeBusy(false);
           }
+          return;
+        }
+
+        if (msg.type === "AUTOFILL_APPLY_PARTIAL") {
+          const ctx = await peekAutofillTaskCtx(msg.taskId);
+          if (!ctx) {
+            sendResponse({ ok: false, error: "填表上下文已失效" });
+            return;
+          }
+          try {
+            const result = msg.result;
+            const alreadyFilled = new Set(msg.filledSelectors ?? []);
+            const newAssignments = (result.assignments ?? []).filter(
+              (a) => a.selector && !alreadyFilled.has(a.selector)
+            );
+            if (!newAssignments.length) {
+              sendResponse({ ok: true, applied: 0, skipped: 0, newSelectors: [] });
+              return;
+            }
+            const assignments = mergeSnapshotFieldMetaIntoAssignments(
+              mergeAssignmentLabels(newAssignments, ctx.fields),
+              ctx.fields
+            );
+            const snapshotFieldLabels = ctx.fields.map(
+              (f) => f.labelText ?? null
+            );
+            const r = (await sendMessageToFrame(ctx.tabId, ctx.frameId, {
+              type: "APPLY_ASSIGNMENTS",
+              assignments,
+              progressive: true,
+              stepDelayMs: 680,
+              snapshotFieldLabels,
+              blockedFields: result.blockedFields ?? [],
+            })) as {
+              ok?: boolean;
+              applied?: number;
+              skipped?: number;
+              error?: string;
+            };
+            const appliedSelectors = newAssignments.map((a) => a.selector);
+            sendResponse({
+              ok: r?.ok !== false,
+              applied: r?.applied ?? 0,
+              skipped: r?.skipped ?? 0,
+              newSelectors: appliedSelectors,
+              error: r?.error,
+            });
+          } catch {
+            sendResponse({ ok: false, error: "增量写回失败" });
+          }
+          return;
+        }
+
+        if (msg.type === "AUTOFILL_SEND_FEEDBACK") {
+          void postAutofillFeedback({
+            taskId: msg.taskId,
+            fieldResults: msg.fieldResults,
+          });
+          sendResponse({ ok: true });
           return;
         }
 

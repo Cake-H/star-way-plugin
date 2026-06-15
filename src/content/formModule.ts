@@ -287,7 +287,18 @@ export function resolveVisibleFieldElement(
       }
       if (compoundSegment === "local_number" || compoundSegment === "id_number") {
         const row = n.closest("[class*='form-item'], [data-form-field-id], tr");
-        if (row?.querySelector("select, [role=combobox]") && n.closest("select")) return;
+        // 排除原生 select 和 Semi/Arco/Meituan 等伪下拉内的 input（它们属于区号/证件类型等前缀选择器）
+        if (
+          row?.querySelector(
+            "select, [role=combobox], .semi-select, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .t-select, .n-select, .byted-select, .ud-select"
+          ) &&
+          (n.closest("select") ||
+            n.closest(
+              '[role="combobox"], .semi-select, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .t-select, .n-select, .byted-select, .ud-select'
+            ))
+        ) {
+          return;
+        }
       }
       const r = n.getBoundingClientRect();
       cands.push({ el: n, top: r.top, left: r.left });

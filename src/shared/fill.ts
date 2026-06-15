@@ -59,20 +59,25 @@ function resetReactValueTracker(
 /** 点击 Semi/Arco/Formily 等外壳，触发 focus 与内部 state 绑定 */
 export function activateFormControl(el: HTMLElement): void {
   const wrapper = el.closest(
-    '[data-form-field-id], .ud-formily-item, .semi-input-wrapper, .semi-select, .arco-input-wrapper, .arco-select, .arco-picker, .ant-input-affix-wrapper, .ant-select, .ant-picker, .byted-form-item, [class*="input-wrapper"], [class*="InputWrapper"]'
+    '[data-form-field-id], .ud-formily-item, .semi-input-wrapper, .semi-select, .arco-input-wrapper, .arco-select, .arco-picker, .ant-input-affix-wrapper, .ant-select, .ant-picker, .byted-form-item, .el-input, .el-select, .el-date-editor, .t-input, .t-select, .n-input, .n-select, [class*="input-wrapper"], [class*="InputWrapper"]'
   );
   const target =
     wrapper instanceof HTMLElement && wrapper !== el && !wrapper.contains(document.activeElement)
       ? wrapper
       : el;
   if (!(target instanceof HTMLElement)) return;
+  const evtInit: MouseEventInit & { view: Window } = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+  };
   try {
-    target.dispatchEvent(
-      new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window })
-    );
-    target.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true, view: window })
-    );
+    target.dispatchEvent(new PointerEvent("pointerdown", evtInit));
+    target.dispatchEvent(new MouseEvent("mousedown", evtInit));
+    try { target.focus({ preventScroll: true }); } catch { /* ignore */ }
+    target.dispatchEvent(new PointerEvent("pointerup", evtInit));
+    target.dispatchEvent(new MouseEvent("mouseup", evtInit));
+    target.dispatchEvent(new MouseEvent("click", evtInit));
   } catch {
     try {
       target.click();
@@ -91,11 +96,16 @@ export function commitFormControlValue(
     dispatchBubbled(el, "input");
     dispatchBubbled(el, "change");
   } else {
+    try {
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: value ?? el.value }));
+    } catch { /* ignore */ }
     dispatchInputLike(el, value ?? el.value);
     dispatchBubbled(el, "change");
   }
   try {
-    el.dispatchEvent(new FocusEvent("focusout", { bubbles: true, cancelable: true }));
+    el.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, cancelable: true, relatedTarget: document.body })
+    );
   } catch {
     /* ignore */
   }
@@ -155,10 +165,42 @@ export function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value:
     /* 部分页面焦点策略限制 */
   }
 
+  const wasReadonly = el.readOnly;
+  if (wasReadonly) {
+    try { el.readOnly = false; } catch { /* ignore */ }
+  }
+
   const execOk = tryInsertTextViaExecCommand(el, value);
   if (!execOk || el.value !== value) {
     setNativeInputValue(el, value);
     dispatchInputLike(el, value);
+  }
+
+  if (el.value !== value) {
+    try {
+      el.focus({ preventScroll: true });
+      if (typeof el.select === "function") el.select();
+      document.execCommand("delete", false);
+    } catch { /* ignore */ }
+    for (const ch of value) {
+      try {
+        el.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertText",
+            data: ch,
+          })
+        );
+      } catch { /* ignore */ }
+    }
+    if (el.value !== value) {
+      setNativeInputValue(el, value);
+    }
+  }
+
+  if (wasReadonly) {
+    try { el.readOnly = true; } catch { /* ignore */ }
   }
 
   commitFormControlValue(el, value);
@@ -203,6 +245,39 @@ export function pressKeyOn(el: Element, key: string, code?: string): void {
   }
 }
 
+function normalizeForMatch(s: string): string {
+  return s
+    .replace(/\s+/g, " ")
+    .replace(/[（(]/g, "(")
+    .replace(/[）)]/g, ")")
+    .trim()
+    .toLowerCase();
+}
+
+const SELECT_ALIAS_GROUPS: string[][] = [
+  ["男", "male", "m"],
+  ["女", "female", "f"],
+  ["本科", "学士", "大学本科", "bachelor"],
+  ["硕士", "研究生", "master"],
+  ["博士", "phd", "doctor"],
+  ["是", "yes", "true", "1"],
+  ["否", "no", "false", "0"],
+  ["+86", "86", "中国", "中国大陆", "china", "中国大陆(+86)"],
+  ["中国居民身份证", "身份证", "居民身份证"],
+];
+
+function selectAliases(val: string): string[] {
+  const nv = normalizeForMatch(val);
+  const out = new Set<string>([nv]);
+  for (const g of SELECT_ALIAS_GROUPS) {
+    const norms = g.map(normalizeForMatch);
+    if (norms.some((n) => n === nv || n.includes(nv) || nv.includes(n))) {
+      for (const n of norms) out.add(n);
+    }
+  }
+  return [...out];
+}
+
 /** 原生 select：按 value 或可见文案匹配 option 并提交 */
 export function setSelectValue(el: HTMLSelectElement, val: string): boolean {
   activateFormControl(el);
@@ -215,6 +290,18 @@ export function setSelectValue(el: HTMLSelectElement, val: string): boolean {
       el.value = opt.value;
       matched = true;
       break;
+    }
+  }
+  if (!matched) {
+    const aliases = selectAliases(needle);
+    for (const opt of Array.from(el.options)) {
+      const ov = normalizeForMatch(opt.value);
+      const ot = normalizeForMatch(opt.textContent || "");
+      if (aliases.some((a) => a === ov || a === ot || ot.includes(a) || a.includes(ot))) {
+        el.value = opt.value;
+        matched = true;
+        break;
+      }
     }
   }
   if (!matched) {

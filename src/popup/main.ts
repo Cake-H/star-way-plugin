@@ -547,11 +547,52 @@ function render() {
 
       const taskId = sub.taskId;
       const submitAt = Date.now();
+      const filledSelectors = new Set<string>();
+      let totalApplied = 0;
+      let totalSkipped = 0;
+      let partialApplying = false;
 
       const scheduleNext = (delayMs: number, fn: () => void) => {
         clearSmartFillPoll();
         smartFillPollTimer = setTimeout(fn, delayMs);
       };
+
+      const applyPartialResult = async (
+        partial: NonNullable<typeof snap.partialResult>
+      ) => {
+        if (partialApplying) return;
+        const newAssignments = (partial.assignments ?? []).filter(
+          (a) => a.selector && !filledSelectors.has(a.selector)
+        );
+        if (!newAssignments.length) return;
+        partialApplying = true;
+        try {
+          progressStatus.textContent = `增量写入中（已填 ${totalApplied} 格）…`;
+          const pr = await sendBg<{
+            ok: boolean;
+            applied?: number;
+            skipped?: number;
+            newSelectors?: string[];
+            error?: string;
+          }>({
+            type: "AUTOFILL_APPLY_PARTIAL",
+            taskId,
+            result: partial,
+            filledSelectors: [...filledSelectors],
+          });
+          if (pr.ok && pr.newSelectors) {
+            for (const sel of pr.newSelectors) filledSelectors.add(sel);
+          }
+          totalApplied += pr.applied ?? 0;
+          totalSkipped += pr.skipped ?? 0;
+        } catch {
+          /* 增量失败不中断轮询，最终 SUCCEEDED 时再全量兜底 */
+        } finally {
+          partialApplying = false;
+        }
+      };
+
+      let snap: import("../shared/pluginTypes").PluginAutofillPlanTaskSnapshotVO;
 
       const pollLoop = async () => {
         if (myRun !== smartFillRun) return;
@@ -569,7 +610,7 @@ function render() {
           return;
         }
 
-        const snap = pr.data;
+        snap = pr.data;
         const pct = Math.max(
           0,
           Math.min(100, typeof snap.percent === "number" ? snap.percent : 0)
@@ -621,9 +662,9 @@ function render() {
             fail(ar.result.error ?? "写回页面失败", taskId);
             return;
           }
-          const a = ar.result?.applied ?? 0;
-          const sk = ar.result?.skipped ?? 0;
-          if (ar.emptyAssignments === true || (a === 0 && sk === 0)) {
+          const a = (ar.result?.applied ?? 0) + totalApplied;
+          const sk = (ar.result?.skipped ?? 0) + totalSkipped;
+          if (ar.emptyAssignments === true && totalApplied === 0) {
             showMsg(
               "云端未返回可自动写入的项（0 条）。请核对简历与模型输出；需人工项已在页面上尝试标红。",
               "info"
@@ -637,6 +678,16 @@ function render() {
           progressStatus.textContent = `写入 ${a} 个，跳过 ${sk} 个`;
           setProgressPercent(100);
           restoreBtn();
+
+          void sendBg({
+            type: "AUTOFILL_SEND_FEEDBACK",
+            taskId,
+            fieldResults: (res.assignments ?? []).map((fa) => ({
+              selector: fa.selector,
+              success: filledSelectors.has(fa.selector),
+              expectedValue: fa.value,
+            })),
+          });
           return;
         }
 
@@ -650,6 +701,10 @@ function render() {
           setProgressPercent(0);
           restoreBtn();
           return;
+        }
+
+        if (snap.status === "RUNNING" && snap.partialResult?.assignments?.length) {
+          void applyPartialResult(snap.partialResult);
         }
 
         const elapsed = Date.now() - submitAt;
