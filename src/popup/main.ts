@@ -535,6 +535,8 @@ function render() {
         ok: boolean;
         taskId?: string;
         error?: string;
+        resumeId?: number;
+        pageUrl?: string | null;
       }>({ type: "AUTOFILL_SUBMIT_ASYNC", tabId: tab.id });
       if (myRun !== smartFillRun) return;
       if (!sub.ok || !sub.taskId) {
@@ -547,7 +549,12 @@ function render() {
 
       const taskId = sub.taskId;
       const submitAt = Date.now();
+      const resumeId = sub.resumeId;
+      const pageUrl = sub.pageUrl ?? null;
       const filledSelectors = new Set<string>();
+      /** 累积逐字段反馈（partial + final，final 覆盖 partial），SUCCEEDED 后统一上报 */
+      const fieldResultMap = new Map<string, import("../shared/pluginTypes").PluginFieldFeedbackItem>();
+      let siteId: string | null = null;
       let totalApplied = 0;
       let totalSkipped = 0;
       let partialApplying = false;
@@ -561,6 +568,7 @@ function render() {
         partial: NonNullable<typeof snap.partialResult>
       ) => {
         if (partialApplying) return;
+        if (partial.siteId) siteId = partial.siteId;
         const newAssignments = (partial.assignments ?? []).filter(
           (a) => a.selector && !filledSelectors.has(a.selector)
         );
@@ -574,6 +582,7 @@ function render() {
             skipped?: number;
             newSelectors?: string[];
             error?: string;
+            fieldResults?: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
           }>({
             type: "AUTOFILL_APPLY_PARTIAL",
             taskId,
@@ -585,6 +594,11 @@ function render() {
           }
           totalApplied += pr.applied ?? 0;
           totalSkipped += pr.skipped ?? 0;
+          if (pr.fieldResults) {
+            for (const fr of pr.fieldResults) {
+              if (fr?.selector) fieldResultMap.set(fr.selector, fr);
+            }
+          }
         } catch {
           /* 增量失败不中断轮询，最终 SUCCEEDED 时再全量兜底 */
         } finally {
@@ -630,6 +644,7 @@ function render() {
             fail("任务成功但未返回填表数据，请重试。", taskId);
             return;
           }
+          if (res.siteId) siteId = res.siteId;
           if (!res.fillable) {
             releaseCtx(taskId);
             badgeIdle();
@@ -647,6 +662,7 @@ function render() {
             error?: string;
             emptyAssignments?: boolean;
             result?: { ok: boolean; applied?: number; skipped?: number; error?: string };
+            fieldResults?: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
           }>({
             type: "AUTOFILL_APPLY_ASYNC_RESULT",
             taskId,
@@ -661,6 +677,11 @@ function render() {
           if (ar.result && !ar.result.ok) {
             fail(ar.result.error ?? "写回页面失败", taskId);
             return;
+          }
+          if (ar.fieldResults) {
+            for (const fr of ar.fieldResults) {
+              if (fr?.selector) fieldResultMap.set(fr.selector, fr);
+            }
           }
           const a = (ar.result?.applied ?? 0) + totalApplied;
           const sk = (ar.result?.skipped ?? 0) + totalSkipped;
@@ -679,15 +700,16 @@ function render() {
           setProgressPercent(100);
           restoreBtn();
 
-          void sendBg({
-            type: "AUTOFILL_SEND_FEEDBACK",
-            taskId,
-            fieldResults: (res.assignments ?? []).map((fa) => ({
-              selector: fa.selector,
-              success: filledSelectors.has(fa.selector),
-              expectedValue: fa.value,
-            })),
-          });
+          if (resumeId != null) {
+            void sendBg({
+              type: "AUTOFILL_SEND_FEEDBACK",
+              resumeId,
+              taskId,
+              pageUrl,
+              siteId,
+              fields: [...fieldResultMap.values()],
+            });
+          }
           return;
         }
 

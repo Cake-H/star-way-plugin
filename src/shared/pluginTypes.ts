@@ -129,6 +129,8 @@ export type PluginAutofillPlanResultVO = {
   hint: string | null;
   assignments: PluginFieldAssignmentDto[];
   blockedFields?: PluginBlockedFieldDto[] | null;
+  /** 命中的站点模板 id（未命中为 null）；反馈接口需原样透传 */
+  siteId?: string | null;
 };
 
 /** 提交异步一键填表任务成功时的 data */
@@ -201,19 +203,34 @@ export type PluginAutofillPlanTaskSnapshotVO = {
   errorMessage: string | null;
 };
 
-/** 填写完成后上报给后端的反馈 */
-export type PluginAutofillFeedbackRequest = {
-  taskId: string;
-  fieldResults: PluginFieldFeedbackItem[];
-};
+/** 填写完成后上报给后端的反馈（与后端 `/autofill-plan/feedback` 最新契约对齐） */
+export type PluginFieldFeedbackStatus = "filled" | "skipped" | "error";
+
+/** 失败原因码（error 时必填） */
+export type PluginFieldFeedbackFailReason =
+  | "selector_miss"
+  | "option_not_found"
+  | "date_nav_failed"
+  | "readonly"
+  | "other";
 
 export type PluginFieldFeedbackItem = {
   selector: string;
-  success: boolean;
-  /** 实际写入的值 */
+  /** 客户端锚点，响应原样带回，便于后端跨站点对齐 */
+  clientFieldKey?: string | null;
+  status: PluginFieldFeedbackStatus;
+  /** status=error 时必填；filled/skipped 留空 */
+  failReason?: PluginFieldFeedbackFailReason | null;
+  /** 实际写入值，后端会脱敏（手机号/身份证号掩码） */
   actualValue?: string | null;
-  /** 后端建议的值 */
-  expectedValue?: string | null;
-  /** 失败原因 */
-  failReason?: string | null;
+};
+
+export type PluginAutofillFeedbackRequest = {
+  resumeId: number;
+  /** 异步路径带 taskId，同步路径留空 */
+  taskId?: string | null;
+  pageUrl?: string | null;
+  /** 从 plan 结果 result.siteId 透传；未命中站点模板为 null */
+  siteId?: string | null;
+  fields: PluginFieldFeedbackItem[];
 };

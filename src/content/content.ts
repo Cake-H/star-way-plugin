@@ -116,7 +116,7 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
           if (progressive && toApply.length > 0) {
             clearFillMarks();
             clearAllFieldHighlights();
-            const { applied, skipped } =
+            const { applied, skipped, fieldResults } =
               await applyAutofillAssignmentsProgressive(toApply, {
                 stepDelayMs: delay,
                 pauseBeforeWriteMs: 260,
@@ -131,13 +131,13 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
               });
             finalizeAutofillStepHighlights();
             highlightBlockedFields(msg.blockedFields ?? []);
-            sendResponse({ ok: true, applied, skipped });
+            sendResponse({ ok: true, applied, skipped, fieldResults });
           } else {
             clearFillMarks();
             clearAllFieldHighlights();
-            const { applied, skipped } = await applyAutofillAssignments(toApply);
+            const { applied, skipped, fieldResults } = await applyAutofillAssignments(toApply);
             highlightBlockedFields(msg.blockedFields ?? []);
-            sendResponse({ ok: true, applied, skipped });
+            sendResponse({ ok: true, applied, skipped, fieldResults });
           }
         } catch (e) {
           sendResponse({

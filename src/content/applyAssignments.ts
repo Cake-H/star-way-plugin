@@ -7,6 +7,8 @@ import {
 } from "../shared/fill";
 import type {
   PluginFieldAssignmentDto,
+  PluginFieldFeedbackFailReason,
+  PluginFieldFeedbackItem,
   PluginSubAssignmentDto,
 } from "../shared/pluginTypes";
 import { resolveVisibleFieldElement } from "./formModule";
@@ -1912,19 +1914,104 @@ export function applyOneAssignment(a: PluginFieldAssignmentDto): boolean {
 }
 
 /**
+ * 读取已写入控件的实际值（input/textarea 取 value，select 取选中 option 文案）。
+ * 用于反馈 actualValue；找不到控件返回空串。
+ */
+function readActualValue(a: PluginFieldAssignmentDto): string {
+  try {
+    const matched = resolveAssignmentTarget(a);
+    if (!matched) return "";
+    const ctrl = resolveNativeFillElement(matched);
+    if (ctrl instanceof HTMLSelectElement) {
+      const opt = ctrl.options[ctrl.selectedIndex];
+      return opt ? (opt.textContent || opt.value || "").trim() : (ctrl.value || "").trim();
+    }
+    if (ctrl instanceof HTMLInputElement || ctrl instanceof HTMLTextAreaElement) {
+      return (ctrl.value || "").trim();
+    }
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
+/**
+ * 按 assignment 写入结果 + DOM 现场推断反馈 status / failReason / actualValue。
+ * - ok=true → filled
+ * - 主动跳过（无值/低置信/教育级联） → skipped
+ * - ok=false → error，按 selector_miss > date_nav_failed > option_not_found > readonly > other 推断
+ */
+function classifyAssignmentOutcome(
+  a: PluginFieldAssignmentDto,
+  ok: boolean
+): PluginFieldFeedbackItem {
+  const selector = a.selector ?? "";
+  const clientFieldKey = a.clientFieldKey ?? null;
+
+  if (ok) {
+    return {
+      selector,
+      clientFieldKey,
+      status: "filled",
+      actualValue: readActualValue(a) || null,
+    };
+  }
+
+  if (shouldSkipAssignment(a) || shouldSkipEducationCascade(a)) {
+    return { selector, clientFieldKey, status: "skipped" };
+  }
+
+  let failReason: PluginFieldFeedbackFailReason = "other";
+  let matched: Element | null = null;
+  try {
+    matched = resolveAssignmentTarget(a);
+  } catch {
+    matched = null;
+  }
+  if (!matched) {
+    failReason = "selector_miss";
+  } else if (isDatePickerMode(a)) {
+    failReason = "date_nav_failed";
+  } else if (shouldUseTypeaheadPath(a, matched)) {
+    failReason = "option_not_found";
+  } else {
+    const ctrl = resolveNativeFillElement(matched);
+    const readOnly =
+      (ctrl instanceof HTMLInputElement || ctrl instanceof HTMLTextAreaElement) &&
+      (ctrl.readOnly ||
+        ctrl.disabled ||
+        ctrl.getAttribute("readonly") !== null ||
+        ctrl.getAttribute("aria-readonly") === "true");
+    if (readOnly) failReason = "readonly";
+  }
+
+  return { selector, clientFieldKey, status: "error", failReason };
+}
+
+export type AutofillApplyResult = {
+  applied: number;
+  skipped: number;
+  /** 逐字段反馈（filled/skipped/error + failReason + actualValue），供上报后端 */
+  fieldResults: PluginFieldFeedbackItem[];
+};
+
+/**
  * 按服务端填值计划在页面写入；selector 须与采集快照时一致。
  */
 export async function applyAutofillAssignments(
   assignments: PluginFieldAssignmentDto[]
-): Promise<{ applied: number; skipped: number }> {
+): Promise<AutofillApplyResult> {
   resetAutofillCascadeState();
   let applied = 0;
   let skipped = 0;
+  const fieldResults: PluginFieldFeedbackItem[] = [];
   for (const a of sortAssignmentsByOrder(assignments)) {
-    if (await applyOneAssignmentAsync(a)) applied++;
+    const ok = await applyOneAssignmentAsync(a);
+    if (ok) applied++;
     else skipped++;
+    fieldResults.push(classifyAssignmentOutcome(a, ok));
   }
-  return { applied, skipped };
+  return { applied, skipped, fieldResults };
 }
 
 export type ApplyProgressCallback = (info: {
@@ -1947,12 +2034,13 @@ export async function applyAutofillAssignmentsProgressive(
     pauseAfterWriteMs?: number;
     onStep?: ApplyProgressCallback;
   }
-): Promise<{ applied: number; skipped: number }> {
+): Promise<AutofillApplyResult> {
   resetAutofillCascadeState();
   const pauseBefore = opts.pauseBeforeWriteMs ?? 220;
   const pauseAfter = opts.pauseAfterWriteMs ?? 160;
   let applied = 0;
   let skipped = 0;
+  const fieldResults: PluginFieldFeedbackItem[] = [];
   const ordered = sortAssignmentsByOrder(assignments);
   const total = ordered.length;
   let index = 0;
@@ -1976,6 +2064,7 @@ export async function applyAutofillAssignmentsProgressive(
     const ok = await applyOneAssignmentAsync(a);
     if (ok) applied++;
     else skipped++;
+    fieldResults.push(classifyAssignmentOutcome(a, ok));
     opts.onStep?.({
       index,
       total,
@@ -1989,5 +2078,5 @@ export async function applyAutofillAssignmentsProgressive(
     if (index < total) await sleep(Math.max(0, opts.stepDelayMs) + cascadePause);
     else if (cascadePause > 0) await sleep(cascadePause);
   }
-  return { applied, skipped };
+  return { applied, skipped, fieldResults };
 }

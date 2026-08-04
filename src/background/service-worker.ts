@@ -20,8 +20,10 @@ import {
   setSelectedResumeId,
 } from "../shared/storage";
 import type {
+  PluginAutofillFeedbackRequest,
   PluginAutofillPlanResultVO,
   PluginFieldAssignmentDto,
+  PluginFieldFeedbackItem,
   PluginPageFormFieldDto,
   PluginPageFormSnapshotDto,
   PluginSubAssignmentDto,
@@ -418,8 +420,11 @@ type Msg =
     }
   | {
       type: "AUTOFILL_SEND_FEEDBACK";
+      resumeId: number;
       taskId: string;
-      fieldResults: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
+      pageUrl?: string | null;
+      siteId?: string | null;
+      fields: PluginFieldFeedbackItem[];
     };
 
 chrome.runtime.onMessage.addListener(
@@ -571,6 +576,8 @@ chrome.runtime.onMessage.addListener(
               taskId: submit.taskId,
               tabId: msg.tabId,
               frameId: got.picked.frameId,
+              resumeId: got.rid,
+              pageUrl: got.picked.snapshot.pageUrl ?? null,
             });
           } catch (e) {
             await setAutofillBadgeBusy(false);
@@ -614,6 +621,7 @@ chrome.runtime.onMessage.addListener(
               applied?: number;
               skipped?: number;
               error?: string;
+              fieldResults?: PluginFieldFeedbackItem[];
             };
 
             if (!r || r.ok === false) {
@@ -631,6 +639,7 @@ chrome.runtime.onMessage.addListener(
               ok: true,
               fillable: true,
               result: r,
+              fieldResults: r.fieldResults ?? [],
               emptyAssignments: quiet,
             });
           } catch {
@@ -679,6 +688,7 @@ chrome.runtime.onMessage.addListener(
               applied?: number;
               skipped?: number;
               error?: string;
+              fieldResults?: PluginFieldFeedbackItem[];
             };
             const appliedSelectors = newAssignments.map((a) => a.selector);
             sendResponse({
@@ -686,6 +696,7 @@ chrome.runtime.onMessage.addListener(
               applied: r?.applied ?? 0,
               skipped: r?.skipped ?? 0,
               newSelectors: appliedSelectors,
+              fieldResults: r?.fieldResults ?? [],
               error: r?.error,
             });
           } catch {
@@ -695,10 +706,14 @@ chrome.runtime.onMessage.addListener(
         }
 
         if (msg.type === "AUTOFILL_SEND_FEEDBACK") {
-          void postAutofillFeedback({
+          const body: PluginAutofillFeedbackRequest = {
+            resumeId: msg.resumeId,
             taskId: msg.taskId,
-            fieldResults: msg.fieldResults,
-          });
+            pageUrl: msg.pageUrl ?? null,
+            siteId: msg.siteId ?? null,
+            fields: msg.fields ?? [],
+          };
+          void postAutofillFeedback(body);
           sendResponse({ ok: true });
           return;
         }

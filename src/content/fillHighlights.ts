@@ -446,6 +446,25 @@ function locateBlockedFieldRoot(b: PluginBlockedFieldDto): HTMLElement | null {
   return null;
 }
 
+/** blockedFields.reason → 中文提示（清单六.3），userHint 缺失时兜底 */
+const BLOCK_REASON_CN: Record<string, string> = {
+  readonly: "只读项请手动确认",
+  captcha: "验证码需人工输入",
+  attachment: "附件需本地上传",
+  no_mapping: "无法与简历字段对应",
+  ambiguous: "语义不明确请手动选择",
+  compound_unresolved: "复合字段请分步填写",
+  policy: "策略限制，需人工处理",
+  other: "需人工处理",
+};
+
+function blockedReasonTip(b: PluginBlockedFieldDto): string {
+  const hint = (b.userHint || "").trim();
+  if (hint) return hint;
+  const reason = (b.reason || "").trim().toLowerCase();
+  return BLOCK_REASON_CN[reason] ?? "需人工处理";
+}
+
 /**
  * 服务端 {@link PluginAutofillPlanResultVO#blockedFields}：只读/验证码/附件等需人工项红框 + title 提示。
  */
@@ -455,7 +474,7 @@ export function highlightBlockedFields(blocked: PluginBlockedFieldDto[]): void {
   for (const b of blocked) {
     const el = locateBlockedFieldRoot(b);
     if (!el) continue;
-    const tip = [b.userHint, b.reason].filter(Boolean).join(" · ");
+    const tip = blockedReasonTip(b);
     setErrorRing(el, tip || undefined);
     if (b.reason) el.setAttribute("data-sa-block-reason", b.reason);
   }
