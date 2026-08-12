@@ -2,6 +2,17 @@
  * 与后端 ResponseDTO（SmartApply / SmartAdmin 语义）对齐：
  * 成功 code = 0、ok = true；失败 code 为业务错误码、ok = false；提示文案优先取 msg。
  */
+
+/** 业务错误：msg 为后端中文文案，code 为业务错误码（30007 未登录 / 30200 额度不足 / 30100 业务异常 等） */
+export class ApiBusinessError extends Error {
+  code: number | null;
+  constructor(message: string, code?: number | null) {
+    super(message);
+    this.name = "ApiBusinessError";
+    this.code = typeof code === "number" ? code : null;
+  }
+}
+
 function pickMessage(o: Record<string, unknown>): string {
   const m = o.msg ?? o.message ?? o.errorMessage ?? o.error ?? o.detail;
   if (typeof m === "string" && m.trim()) return m.trim();
@@ -13,6 +24,11 @@ function pickMessage(o: Record<string, unknown>): string {
     }
   }
   return "";
+}
+
+function pickCode(o: Record<string, unknown>): number | null {
+  const c = o.code;
+  return typeof c === "number" && Number.isFinite(c) ? c : null;
 }
 
 /** 是否像统一包装体（含 code 或显式 ok） */
@@ -34,7 +50,7 @@ export function unwrapResponseDto<T>(json: unknown): T {
   const o = json as Record<string, unknown>;
   if (!looksLikeResponseDto(o)) return json as T;
   if (!isBusinessSuccess(o)) {
-    throw new Error(pickMessage(o) || "请求失败");
+    throw new ApiBusinessError(pickMessage(o) || "请求失败", pickCode(o));
   }
   return (o.data as T) ?? (null as T);
 }
@@ -51,7 +67,7 @@ export async function handleFetchJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     if (json && typeof json === "object") {
       const msg = pickMessage(json as Record<string, unknown>);
-      if (msg) throw new Error(msg);
+      if (msg) throw new ApiBusinessError(msg, pickCode(json as Record<string, unknown>));
     }
     throw new Error(
       typeof json === "string" && json ? json : `请求失败 (${res.status})`

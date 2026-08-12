@@ -1,6 +1,12 @@
+/**
+ * 后端雪花 ID：JSON 中可能序列化为字符串（避免 JS Number 精度丢失）。
+ * 扩展内一律按字符串处理（URL 拼接天然兼容；POST body 中字符串由 Jackson 反序列化回 Long）。
+ */
+export type ResumeId = string | number;
+
 /** 与后端 ResumeListItemVO 对齐 */
 export type ResumeListItemVO = {
-  resumeId: number;
+  resumeId: ResumeId;
   title: string | null;
   isDefault: number | null;
   fullName: string | null;
@@ -9,7 +15,7 @@ export type ResumeListItemVO = {
 
 /** 与后端 ResumeDetailVO 对齐（draft 为服务端 ResumeParseDraftDto） */
 export type ResumeDetailVO = {
-  resumeId: number;
+  resumeId: ResumeId;
   title: string | null;
   isDefault: number | null;
   schemaVersion: number | null;
@@ -37,7 +43,8 @@ export type PluginPageFormFieldDto = {
 
   /**
    * 同一行复合 UI 中的语义分段，与 subAssignments[].targetRole 对齐：
-   * dial_code、local_number、id_type、id_number、date_start、date_end 等
+   * dial_code、local_number（手机号专用）、id_type、id_number（证件专用）、
+   * date_start、date_end；其他无法确定语义的左右结构标 part
    */
   compoundSegment?: string | null;
   /**
@@ -58,7 +65,7 @@ export type PluginPageFormSnapshotDto = {
 };
 
 export type PluginAutofillPlanRequest = {
-  resumeId: number;
+  resumeId: ResumeId;
   page: PluginPageFormSnapshotDto;
 };
 
@@ -78,6 +85,8 @@ export type PluginSubAssignmentDto = {
   clientFieldKey?: string | null;
   /** 快照采集的下拉候选项样本，用于自动点选确认 */
   optionLabelsSample?: string[] | null;
+  /** 扩展内部字段（非后端契约）：该子控件快照已有非空 currentValue，执行时默认跳过（§7.6） */
+  prefilledValue?: string | null;
 };
 
 export type PluginFieldAssignmentDto = {
@@ -111,6 +120,11 @@ export type PluginFieldAssignmentDto = {
   optionLabelsSample?: string[] | null;
   /** 后端返回的多个候选值（按优先级排序），主 value 匹配不到时依次尝试 */
   fallbackValues?: string[];
+  /**
+   * 扩展内部字段（非后端契约）：采集快照时该控件已有非空 currentValue。
+   * 按对接说明 §7.6，执行时默认跳过不覆盖；由 SW 合并快照元数据时写入。
+   */
+  prefilledValue?: string | null;
 };
 
 /** 只读/验证码/附件等需人工项，与 {@link PluginAutofillPlanResultVO#blockedFields} 对齐 */
@@ -178,11 +192,11 @@ export type PluginResumeModuleCountsVO = {
  * `updatedAt`：Jackson 通常序列化为 ISO-8601 字符串。
  */
 export type PluginAutofillResumeContextVO = {
-  resumeId?: number | null;
+  resumeId?: ResumeId | null;
   schemaVersion?: number | null;
   updatedAt?: string | null;
   moduleCounts?: PluginResumeModuleCountsVO | null;
-  /** 日期字段精度映射：selector → "year_month" | "full_date" 等 */
+  /** 日期字段精度映射：clientFieldKey 模式（可含 * 通配）→ "date"（完整日期）| "year_month"（仅年月） */
   dateFieldPrecision?: Record<string, string> | null;
 };
 
@@ -226,11 +240,43 @@ export type PluginFieldFeedbackItem = {
 };
 
 export type PluginAutofillFeedbackRequest = {
-  resumeId: number;
+  resumeId: ResumeId;
   /** 异步路径带 taskId，同步路径留空 */
   taskId?: string | null;
   pageUrl?: string | null;
   /** 从 plan 结果 result.siteId 透传；未命中站点模板为 null */
   siteId?: string | null;
   fields: PluginFieldFeedbackItem[];
+};
+
+/** GET /autofill-feedback/stats：按失败原因聚合（count 降序） */
+export type PluginAutofillFeedbackReasonCountVO = {
+  reason: string;
+  count: number;
+};
+
+/** GET /autofill-feedback/stats：按字段/站点聚合（fillRate 升序，最差在前） */
+export type PluginAutofillFeedbackFieldCountVO = {
+  key: string;
+  total: number;
+  filled: number;
+  /** 0~1 */
+  fillRate: number;
+};
+
+/**
+ * 我的填写反馈统计（当前 userId 聚合）。
+ * days 缺省 30、上限 90；fillRate = filledCount / totalFields（totalFields=0 时为 0）。
+ */
+export type PluginAutofillFeedbackStatVO = {
+  days: number;
+  totalFields: number;
+  filledCount: number;
+  skippedCount: number;
+  errorCount: number;
+  /** 0~1 */
+  fillRate: number;
+  byFailReason: PluginAutofillFeedbackReasonCountVO[];
+  byClientFieldKey: PluginAutofillFeedbackFieldCountVO[];
+  bySiteHost: PluginAutofillFeedbackFieldCountVO[];
 };

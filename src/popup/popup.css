@@ -1,7 +1,7 @@
 @import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap");
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
   --font: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -9,59 +9,40 @@
   --radius-full: 999px;
   --transition: 180ms ease;
 
-  /* 晨曦星空：靛蓝主色 + 流星金点缀，整体偏亮 */
-  --primary: #6366f1;
-  --primary-hover: #4f46e5;
-  --primary-soft: rgba(99, 102, 241, 0.14);
-  --secondary: #818cf8;
-  --cosmic-gold: #f59e0b;
-  --cosmic-gold-soft: rgba(245, 158, 11, 0.18);
-  --cta: #7c3aed;
-  --cta-hover: #6d28d9;
-  --cta-soft: rgba(124, 58, 237, 0.12);
+  /* 日冕暖金：中性深空黑 + 单一琥珀彩色（与星途 App 同一套色彩纪律） */
+  --primary: #e8a33d;
+  --primary-hover: #f0bc66;
+  --primary-soft: rgba(232, 163, 61, 0.14);
+  --secondary: #f0bc66;
+  --cosmic-gold: #e8a33d;
+  --cosmic-gold-soft: rgba(232, 163, 61, 0.18);
+  --cta: #e8a33d;
+  --cta-hover: #f0bc66;
+  --cta-soft: rgba(232, 163, 61, 0.12);
 
-  --bg: #eef2ff;
-  --bg-accent: #e0e7ff;
-  --surface: rgba(255, 255, 255, 0.92);
-  --surface-solid: #ffffff;
-  --surface-elevated: rgba(255, 255, 255, 0.96);
-  --border: rgba(129, 140, 248, 0.35);
-  --border-subtle: rgba(148, 163, 184, 0.35);
-  --text: #0f172a;
-  --text-secondary: #334155;
-  --muted: #475569;
-  --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.08);
-  --success: #059669;
-  --success-soft: rgba(5, 150, 105, 0.1);
-  --warning: #b45309;
-  --warning-soft: rgba(245, 158, 11, 0.12);
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 8px 24px rgba(99, 102, 241, 0.12), 0 2px 8px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 16px 40px rgba(99, 102, 241, 0.15);
+  --bg: #08080c;
+  --bg-accent: #0d0d12;
+  --surface: #131318;
+  --surface-solid: #131318;
+  --surface-elevated: #16161b;
+  --border: rgba(232, 230, 224, 0.16);
+  --border-subtle: rgba(232, 230, 224, 0.12);
+  --text: #e8e6e0;
+  --text-secondary: rgba(232, 230, 224, 0.82);
+  --muted: #9a968e;
+  --danger: #c2554d;
+  --danger-soft: rgba(194, 85, 77, 0.1);
+  --success: #3e9e6e;
+  --success-soft: rgba(62, 158, 110, 0.12);
+  --warning: #e8a33d;
+  --warning-soft: rgba(232, 163, 61, 0.12);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
 
   font-family: var(--font);
   font-size: 13px;
   line-height: 1.5;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    /* 暮光而非纯黑：保持可读与「星空」氛围 */
-    --bg: #1e2440;
-    --bg-accent: #252b4a;
-    --surface: rgba(255, 255, 255, 0.94);
-    --surface-solid: #f8fafc;
-    --surface-elevated: #ffffff;
-    --border: rgba(165, 180, 252, 0.4);
-    --border-subtle: rgba(203, 213, 225, 0.25);
-    --text: #0f172a;
-    --text-secondary: #1e293b;
-    --muted: #475569;
-    --primary-soft: rgba(129, 140, 248, 0.2);
-    --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.35);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -85,39 +66,35 @@ body {
   min-width: 340px;
   max-width: 420px;
   color: var(--text);
-  background-color: #e8ecff;
+  background-color: #08080c;
   background-image:
-    radial-gradient(ellipse 120% 80% at 50% -20%, rgba(165, 180, 252, 0.65), transparent 55%),
-    radial-gradient(ellipse 90% 60% at 95% 15%, rgba(253, 224, 138, 0.28), transparent 48%),
-    radial-gradient(ellipse 80% 55% at 5% 75%, rgba(139, 92, 246, 0.22), transparent 50%),
-    radial-gradient(ellipse 60% 40% at 70% 90%, rgba(99, 102, 241, 0.18), transparent 45%),
-    linear-gradient(168deg, #fafbff 0%, #eef2ff 38%, #e0e7ff 72%, #dde4ff 100%);
+    radial-gradient(ellipse 120% 80% at 50% -20%, rgba(232, 163, 61, 0.08), transparent 55%),
+    radial-gradient(ellipse 90% 60% at 95% 15%, rgba(240, 188, 102, 0.05), transparent 48%),
+    linear-gradient(168deg, #0d0d12 0%, #08080c 45%, #060608 100%);
   overflow-x: hidden;
   position: relative;
   isolation: isolate;
 }
 
-/* 远景星尘（静态层，与动态层叠加） */
+/* 远景星尘（静态层，与动态层叠加）：暖白 + 琥珀 */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.7;
+  opacity: 0.55;
   background-image:
-    radial-gradient(1px 1px at 8% 12%, rgba(99, 102, 241, 0.55), transparent),
-    radial-gradient(1px 1px at 18% 42%, rgba(15, 23, 42, 0.22), transparent),
-    radial-gradient(1.5px 1.5px at 28% 8%, rgba(251, 191, 36, 0.5), transparent),
-    radial-gradient(1px 1px at 42% 62%, rgba(99, 102, 241, 0.35), transparent),
-    radial-gradient(1px 1px at 55% 18%, rgba(15, 23, 42, 0.16), transparent),
-    radial-gradient(2px 2px at 68% 72%, rgba(245, 158, 11, 0.35), transparent),
-    radial-gradient(1px 1px at 82% 28%, rgba(99, 102, 241, 0.4), transparent),
-    radial-gradient(1px 1px at 12% 78%, rgba(15, 23, 42, 0.14), transparent),
-    radial-gradient(1px 1px at 48% 92%, rgba(129, 140, 248, 0.35), transparent),
-    radial-gradient(2px 2px at 94% 6%, rgba(251, 191, 36, 0.55), transparent),
-    radial-gradient(1px 1px at 72% 48%, rgba(255, 255, 255, 0.65), transparent),
-    radial-gradient(1px 1px at 35% 55%, rgba(255, 255, 255, 0.45), transparent);
+    radial-gradient(1px 1px at 8% 12%, rgba(232, 230, 224, 0.6), transparent),
+    radial-gradient(1.5px 1.5px at 28% 8%, rgba(240, 188, 102, 0.55), transparent),
+    radial-gradient(1px 1px at 42% 62%, rgba(232, 230, 224, 0.4), transparent),
+    radial-gradient(2px 2px at 68% 72%, rgba(232, 163, 61, 0.45), transparent),
+    radial-gradient(1px 1px at 82% 28%, rgba(232, 230, 224, 0.5), transparent),
+    radial-gradient(1px 1px at 12% 78%, rgba(232, 230, 224, 0.35), transparent),
+    radial-gradient(1px 1px at 48% 92%, rgba(240, 188, 102, 0.4), transparent),
+    radial-gradient(2px 2px at 94% 6%, rgba(232, 230, 224, 0.6), transparent),
+    radial-gradient(1px 1px at 72% 48%, rgba(232, 230, 224, 0.45), transparent),
+    radial-gradient(1px 1px at 35% 55%, rgba(232, 230, 224, 0.3), transparent);
 }
 
 body::after {
@@ -127,28 +104,7 @@ body::after {
   pointer-events: none;
   z-index: 0;
   opacity: 0.35;
-  background: radial-gradient(ellipse 80% 50% at 50% 100%, rgba(124, 58, 237, 0.12), transparent 60%);
-}
-
-@media (prefers-color-scheme: dark) {
-  body {
-    background-color: #1a1f38;
-    background-image:
-      radial-gradient(ellipse 120% 80% at 50% -20%, rgba(99, 102, 241, 0.45), transparent 55%),
-      radial-gradient(ellipse 90% 60% at 95% 15%, rgba(251, 191, 36, 0.15), transparent 48%),
-      linear-gradient(168deg, #252b4a 0%, var(--bg) 45%, #151929 100%);
-  }
-
-  body::before {
-    opacity: 0.85;
-    background-image:
-      radial-gradient(1px 1px at 8% 12%, rgba(255, 255, 255, 0.75), transparent),
-      radial-gradient(1.5px 1.5px at 28% 8%, rgba(251, 191, 36, 0.65), transparent),
-      radial-gradient(1px 1px at 42% 62%, rgba(199, 210, 254, 0.55), transparent),
-      radial-gradient(2px 2px at 68% 72%, rgba(251, 191, 36, 0.5), transparent),
-      radial-gradient(2px 2px at 94% 6%, rgba(255, 255, 255, 0.9), transparent),
-      radial-gradient(1px 1px at 72% 48%, rgba(255, 255, 255, 0.5), transparent);
-  }
+  background: radial-gradient(ellipse 80% 50% at 50% 100%, rgba(232, 163, 61, 0.07), transparent 60%);
 }
 
 /* —— 宇宙场景层 —— */
@@ -160,14 +116,14 @@ body::after {
   overflow: hidden;
 }
 
-/* 缓慢流动的星云 */
+/* 缓慢流动的星云：克制的暖调 */
 .cosmic-nebula {
   position: absolute;
   inset: -20% -10%;
   background:
-    radial-gradient(ellipse 55% 45% at 20% 15%, rgba(167, 139, 250, 0.28), transparent 58%),
-    radial-gradient(ellipse 50% 40% at 85% 25%, rgba(251, 191, 36, 0.14), transparent 55%),
-    radial-gradient(ellipse 60% 50% at 50% 85%, rgba(99, 102, 241, 0.2), transparent 60%);
+    radial-gradient(ellipse 55% 45% at 20% 15%, rgba(232, 163, 61, 0.08), transparent 58%),
+    radial-gradient(ellipse 50% 40% at 85% 25%, rgba(240, 188, 102, 0.06), transparent 55%),
+    radial-gradient(ellipse 60% 50% at 50% 85%, rgba(232, 230, 224, 0.04), transparent 60%);
   animation: nebula-drift 28s ease-in-out infinite alternate;
   filter: blur(1px);
 }
@@ -183,7 +139,7 @@ body::after {
   }
 }
 
-/* 三层星野：远 / 中 / 近，带轻微闪烁 */
+/* 三层星野：远 / 中 / 近，带轻微闪烁（暖白 + 琥珀） */
 .cosmic-stars {
   position: absolute;
   inset: 0;
@@ -193,12 +149,11 @@ body::after {
 .cosmic-stars--far {
   opacity: 0.45;
   background-image:
-    radial-gradient(1px 1px at 20px 30px, rgba(99, 102, 241, 0.6), transparent),
-    radial-gradient(1px 1px at 80px 120px, rgba(15, 23, 42, 0.15), transparent),
-    radial-gradient(1px 1px at 140px 60px, rgba(129, 140, 248, 0.5), transparent),
-    radial-gradient(1px 1px at 200px 180px, rgba(251, 191, 36, 0.35), transparent),
-    radial-gradient(1px 1px at 260px 40px, rgba(99, 102, 241, 0.4), transparent),
-    radial-gradient(1px 1px at 320px 140px, rgba(15, 23, 42, 0.12), transparent);
+    radial-gradient(1px 1px at 20px 30px, rgba(232, 230, 224, 0.5), transparent),
+    radial-gradient(1px 1px at 140px 60px, rgba(232, 230, 224, 0.4), transparent),
+    radial-gradient(1px 1px at 200px 180px, rgba(240, 188, 102, 0.4), transparent),
+    radial-gradient(1px 1px at 260px 40px, rgba(232, 230, 224, 0.35), transparent),
+    radial-gradient(1px 1px at 320px 140px, rgba(232, 163, 61, 0.35), transparent);
   background-size: 340px 220px;
   animation: stars-twinkle-far 6s ease-in-out infinite;
 }
@@ -206,11 +161,11 @@ body::after {
 .cosmic-stars--mid {
   opacity: 0.6;
   background-image:
-    radial-gradient(1.5px 1.5px at 50px 90px, rgba(255, 255, 255, 0.7), transparent),
-    radial-gradient(1px 1px at 110px 20px, rgba(251, 191, 36, 0.55), transparent),
-    radial-gradient(1px 1px at 170px 150px, rgba(199, 210, 254, 0.65), transparent),
-    radial-gradient(1.5px 1.5px at 230px 70px, rgba(255, 255, 255, 0.5), transparent),
-    radial-gradient(1px 1px at 290px 190px, rgba(129, 140, 248, 0.45), transparent);
+    radial-gradient(1.5px 1.5px at 50px 90px, rgba(232, 230, 224, 0.6), transparent),
+    radial-gradient(1px 1px at 110px 20px, rgba(240, 188, 102, 0.55), transparent),
+    radial-gradient(1px 1px at 170px 150px, rgba(232, 230, 224, 0.5), transparent),
+    radial-gradient(1.5px 1.5px at 230px 70px, rgba(232, 230, 224, 0.45), transparent),
+    radial-gradient(1px 1px at 290px 190px, rgba(232, 163, 61, 0.4), transparent);
   background-size: 300px 210px;
   animation: stars-twinkle-mid 4.5s ease-in-out infinite 1.2s;
 }
@@ -218,10 +173,10 @@ body::after {
 .cosmic-stars--near {
   opacity: 0.75;
   background-image:
-    radial-gradient(2px 2px at 30px 50px, rgba(255, 255, 255, 0.85), transparent),
-    radial-gradient(1.5px 1.5px at 100px 160px, rgba(253, 224, 138, 0.75), transparent),
-    radial-gradient(2px 2px at 180px 30px, rgba(255, 255, 255, 0.6), transparent),
-    radial-gradient(1.5px 1.5px at 250px 110px, rgba(199, 210, 254, 0.8), transparent);
+    radial-gradient(2px 2px at 30px 50px, rgba(245, 239, 228, 0.75), transparent),
+    radial-gradient(1.5px 1.5px at 100px 160px, rgba(240, 188, 102, 0.7), transparent),
+    radial-gradient(2px 2px at 180px 30px, rgba(245, 239, 228, 0.55), transparent),
+    radial-gradient(1.5px 1.5px at 250px 110px, rgba(232, 163, 61, 0.6), transparent);
   background-size: 280px 200px;
   animation: stars-twinkle-near 3.8s ease-in-out infinite 0.6s;
 }
@@ -265,21 +220,10 @@ body::after {
   height: 45%;
   background: linear-gradient(
     to top,
-    rgba(238, 242, 255, 0.55) 0%,
-    rgba(238, 242, 255, 0.15) 40%,
+    rgba(13, 13, 18, 0.7) 0%,
+    rgba(13, 13, 18, 0.2) 45%,
     transparent 100%
   );
-}
-
-@media (prefers-color-scheme: dark) {
-  .cosmic-horizon {
-    background: linear-gradient(
-      to top,
-      rgba(30, 36, 64, 0.7) 0%,
-      rgba(30, 36, 64, 0.2) 45%,
-      transparent 100%
-    );
-  }
 }
 
 .cosmic-meteors {
@@ -293,11 +237,11 @@ body::after {
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: #fff;
+  background: #fff8ec;
   box-shadow:
-    0 0 6px 1px rgba(255, 255, 255, 0.95),
-    0 0 14px 3px rgba(251, 191, 36, 0.55),
-    0 0 24px 4px rgba(199, 210, 254, 0.35);
+    0 0 6px 1px rgba(255, 248, 236, 0.9),
+    0 0 14px 3px rgba(240, 188, 102, 0.55),
+    0 0 24px 4px rgba(232, 163, 61, 0.3);
   opacity: 0;
   transform: rotate(-38deg);
 }
@@ -314,10 +258,10 @@ body::after {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(199, 210, 254, 0.15) 15%,
-    rgba(255, 255, 255, 0.55) 45%,
-    rgba(253, 224, 138, 0.75) 72%,
-    rgba(255, 255, 255, 1) 100%
+    rgba(240, 188, 102, 0.12) 15%,
+    rgba(255, 248, 236, 0.5) 45%,
+    rgba(240, 188, 102, 0.7) 72%,
+    rgba(255, 248, 236, 0.95) 100%
   );
   filter: blur(0.3px);
 }
@@ -510,12 +454,11 @@ body:has(.options-page) {
   margin-bottom: 16px;
   padding: 14px 14px 12px;
   border-radius: var(--radius-lg);
-  border: 1px solid rgba(129, 140, 248, 0.35);
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 242, 255, 0.78) 100%);
+  border: 1px solid var(--border);
+  background: var(--surface);
   box-shadow:
     var(--shadow-md),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    inset 0 1px 0 rgba(232, 230, 224, 0.07);
   position: relative;
   overflow: hidden;
 }
@@ -528,7 +471,7 @@ body:has(.options-page) {
   width: 140px;
   height: 140px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, transparent 68%);
+  background: radial-gradient(circle, rgba(232, 163, 61, 0.14) 0%, transparent 68%);
   pointer-events: none;
 }
 
@@ -540,7 +483,7 @@ body:has(.options-page) {
   width: 100px;
   height: 100px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(99, 102, 241, 0.18) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(240, 188, 102, 0.08) 0%, transparent 70%);
   pointer-events: none;
 }
 
@@ -552,12 +495,12 @@ body:has(.options-page) {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  background: linear-gradient(145deg, #4f46e5 0%, #7c3aed 45%, #a78bfa 100%);
+  color: #1c1206;
+  background: linear-gradient(145deg, #f0bc66 0%, #e8a33d 55%, #c9852a 100%);
   box-shadow:
     var(--shadow-md),
-    0 0 20px rgba(99, 102, 241, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    0 0 20px rgba(232, 163, 61, 0.25),
+    inset 0 1px 0 rgba(255, 248, 236, 0.35);
   position: relative;
   overflow: hidden;
   z-index: 1;
@@ -570,7 +513,7 @@ body:has(.options-page) {
   background: linear-gradient(
     120deg,
     transparent 30%,
-    rgba(255, 255, 255, 0.25) 50%,
+    rgba(255, 248, 236, 0.3) 50%,
     transparent 70%
   );
   animation: logo-shine 5s ease-in-out infinite;
@@ -584,8 +527,8 @@ body:has(.options-page) {
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: #fde68a;
-  box-shadow: 0 0 8px 2px rgba(253, 224, 138, 0.8);
+  background: #fff8ec;
+  box-shadow: 0 0 8px 2px rgba(255, 248, 236, 0.8);
 }
 
 .brand-mark svg {
@@ -626,7 +569,7 @@ body:has(.options-page) {
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.25;
-  background: linear-gradient(120deg, #0f172a 0%, #4338ca 55%, #6d28d9 100%);
+  background: linear-gradient(120deg, #fff8ec 0%, #f0bc66 60%, #e8a33d 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -640,9 +583,9 @@ body:has(.options-page) {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--primary-hover);
+  color: var(--primary);
   background: var(--primary-soft);
-  border: 1px solid var(--border);
+  border: 1px solid rgba(232, 163, 61, 0.3);
   border-radius: var(--radius-full);
 }
 
@@ -655,20 +598,14 @@ body:has(.options-page) {
 
 /* —— Cards —— */
 .card {
-  background: linear-gradient(
-    160deg,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(248, 250, 255, 0.88) 100%
-  );
-  border: 1px solid rgba(129, 140, 248, 0.28);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 14px;
   margin-bottom: 12px;
   box-shadow:
     var(--shadow-sm),
-    0 0 0 1px rgba(255, 255, 255, 0.6) inset;
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+    inset 0 1px 0 rgba(232, 230, 224, 0.07);
   position: relative;
 }
 
@@ -682,18 +619,11 @@ body:has(.options-page) {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(251, 191, 36, 0.35),
-    rgba(199, 210, 254, 0.5),
+    rgba(232, 163, 61, 0.3),
+    rgba(232, 230, 224, 0.2),
     transparent
   );
   pointer-events: none;
-}
-
-@media (prefers-color-scheme: dark) {
-  .card {
-    border-color: var(--border);
-    box-shadow: var(--shadow-md);
-  }
 }
 
 .hidden {
@@ -745,11 +675,16 @@ body:has(.options-page) {
   padding: 9px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-solid);
+  background: var(--surface-elevated);
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
   transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.card input::placeholder,
+.resume-pick-select::placeholder {
+  color: #55524c;
 }
 
 .card input:focus,
@@ -787,8 +722,8 @@ body:has(.options-page) {
   gap: 8px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface);
+  border: 1px solid var(--border);
+  background: transparent;
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
@@ -802,16 +737,9 @@ body:has(.options-page) {
     transform var(--transition);
 }
 
-@media (prefers-color-scheme: dark) {
-  .btn {
-    background: rgba(255, 255, 255, 0.06);
-    border-color: var(--border);
-  }
-}
-
 .btn:hover:not(:disabled) {
   background: var(--primary-soft);
-  border-color: var(--primary);
+  border-color: rgba(232, 163, 61, 0.5);
   color: var(--primary-hover);
 }
 
@@ -828,22 +756,22 @@ body:has(.options-page) {
 .btn.primary {
   background: var(--primary);
   border-color: transparent;
-  color: #fff;
+  color: #1c1206;
 }
 
 .btn.primary:hover:not(:disabled) {
   background: var(--primary-hover);
-  color: #fff;
+  color: #1c1206;
   box-shadow: var(--shadow-md);
 }
 
 .btn.cta {
-  background: linear-gradient(135deg, #6366f1 0%, #7c3aed 52%, #8b5cf6 100%);
+  background: linear-gradient(135deg, #f0bc66 0%, #e8a33d 52%, #c9852a 100%);
   border-color: transparent;
-  color: #fff;
+  color: #1c1206;
   box-shadow:
-    0 4px 16px rgba(99, 102, 241, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    0 4px 16px rgba(232, 163, 61, 0.3),
+    inset 0 1px 0 rgba(255, 248, 236, 0.3);
   position: relative;
   overflow: hidden;
 }
@@ -858,7 +786,7 @@ body:has(.options-page) {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(253, 224, 138, 0.35),
+    rgba(255, 248, 236, 0.4),
     transparent
   );
   animation: cta-shimmer 4s ease-in-out infinite;
@@ -883,9 +811,9 @@ body:has(.options-page) {
 }
 
 .btn.cta:hover:not(:disabled) {
-  background: linear-gradient(135deg, var(--primary-hover) 0%, #6d28d9 100%);
-  color: #fff;
-  box-shadow: 0 6px 22px rgba(99, 102, 241, 0.45);
+  background: linear-gradient(135deg, var(--primary-hover) 0%, var(--primary) 100%);
+  color: #1c1206;
+  box-shadow: 0 6px 22px rgba(232, 163, 61, 0.4);
 }
 
 .btn-ghost {
@@ -915,12 +843,12 @@ body:has(.options-page) {
   padding: 16px;
   margin-bottom: 10px;
   border-radius: var(--radius-lg);
-  border: 1px solid rgba(124, 58, 237, 0.35);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.94) 0%, rgba(237, 233, 254, 0.85) 48%, rgba(238, 242, 255, 0.9) 100%);
+  border: 1px solid rgba(232, 163, 61, 0.25);
+  background: var(--surface);
   box-shadow:
     var(--shadow-md),
-    0 0 32px rgba(99, 102, 241, 0.12);
+    inset 0 1px 0 rgba(232, 230, 224, 0.07),
+    0 0 32px rgba(232, 163, 61, 0.06);
   position: relative;
   overflow: hidden;
 }
@@ -933,7 +861,7 @@ body:has(.options-page) {
   width: 140px;
   height: 140px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, transparent 68%);
+  background: radial-gradient(circle, rgba(232, 163, 61, 0.16) 0%, transparent 68%);
   pointer-events: none;
   animation: hero-glow 8s ease-in-out infinite alternate;
 }
@@ -949,8 +877,8 @@ body:has(.options-page) {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.9),
-    rgba(253, 224, 138, 0.6),
+    rgba(255, 248, 236, 0.85),
+    rgba(240, 188, 102, 0.55),
     transparent
   );
   opacity: 0;
@@ -1067,7 +995,7 @@ body:has(.options-page) {
 
 .pill-wait {
   background: var(--warning-soft);
-  border-color: rgba(217, 119, 6, 0.25);
+  border-color: rgba(232, 163, 61, 0.3);
   color: var(--warning);
 }
 
@@ -1093,8 +1021,8 @@ body:has(.options-page) {
   font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #fff;
-  background: linear-gradient(145deg, #6366f1 0%, #8b5cf6 100%);
+  color: #1c1206;
+  background: linear-gradient(145deg, #f0bc66 0%, #e8a33d 100%);
   box-shadow: var(--shadow-md);
 }
 
@@ -1164,13 +1092,13 @@ body:has(.options-page) {
   border-radius: var(--radius-sm);
   font-size: 12px;
   color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.75);
+  background: var(--surface-elevated);
   border: 1px solid var(--border-subtle);
 }
 
 .stat-chip--ok {
   color: var(--success);
-  border-color: rgba(5, 150, 105, 0.3);
+  border-color: rgba(62, 158, 110, 0.3);
   background: var(--success-soft);
 }
 
@@ -1214,7 +1142,7 @@ body:has(.options-page) {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--warning-soft);
-  border: 1px solid rgba(217, 119, 6, 0.2);
+  border: 1px solid rgba(232, 163, 61, 0.25);
 }
 
 .badge-new .icon {
@@ -1233,7 +1161,7 @@ body:has(.options-page) {
   font-size: 11px;
   line-height: 1.5;
   color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--surface);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1300,18 +1228,18 @@ body:has(.options-page) {
 .msg-err {
   color: var(--danger);
   background: var(--danger-soft);
-  border: 1px solid rgba(220, 38, 38, 0.2);
+  border: 1px solid rgba(194, 85, 77, 0.25);
 }
 
 .msg-ok {
   color: var(--success);
   background: var(--success-soft);
-  border: 1px solid rgba(5, 150, 105, 0.2);
+  border: 1px solid rgba(62, 158, 110, 0.25);
 }
 
 .msg-info {
   color: var(--text-secondary);
-  background: var(--bg);
+  background: var(--surface-elevated);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1351,7 +1279,7 @@ body:has(.options-page) {
 .autofill-progress-track {
   height: 8px;
   border-radius: var(--radius-full);
-  background: var(--bg);
+  background: var(--surface-elevated);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
 }
@@ -1362,10 +1290,10 @@ body:has(.options-page) {
   border-radius: inherit;
   background: linear-gradient(
     90deg,
-    #6366f1,
-    #a78bfa,
-    #fbbf24,
-    #818cf8
+    #c9852a,
+    #e8a33d,
+    #f0bc66,
+    #e8a33d
   );
   background-size: 200% 100%;
   animation: progress-shimmer 3s ease infinite;
@@ -1395,6 +1323,22 @@ body:has(.options-page) {
   color: var(--muted);
 }
 
+.autofill-progress-notice {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.btn-autofill-retry {
+  margin-top: 10px;
+  width: 100%;
+}
+
 /* —— Options page —— */
 .options-page {
   max-width: 720px;
@@ -1412,13 +1356,11 @@ body:has(.options-page) {
   margin-bottom: 8px;
   padding: 16px 18px;
   border-radius: var(--radius-lg);
-  border: 1px solid rgba(129, 140, 248, 0.35);
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(238, 242, 255, 0.78) 100%
-  );
-  box-shadow: var(--shadow-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow:
+    var(--shadow-md),
+    inset 0 1px 0 rgba(232, 230, 224, 0.07);
 }
 
 .options-brand .brand-mark {
@@ -1431,7 +1373,7 @@ body:has(.options-page) {
   font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  background: linear-gradient(120deg, #0f172a 0%, #4338ca 55%, #6d28d9 100%);
+  background: linear-gradient(120deg, #fff8ec 0%, #f0bc66 60%, #e8a33d 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -1473,13 +1415,6 @@ body:has(.options-page) {
   transition: border-color var(--transition), box-shadow var(--transition);
 }
 
-@media (prefers-color-scheme: dark) {
-  .options-page textarea#ta {
-    background: rgba(0, 0, 0, 0.3);
-    border-color: var(--border);
-  }
-}
-
 .options-page textarea#ta:focus {
   outline: none;
   border-color: var(--primary);
@@ -1496,7 +1431,7 @@ body:has(.options-page) {
 .options-page .sample {
   margin-top: 16px;
   padding: 14px 16px;
-  background: var(--bg);
+  background: var(--surface-elevated);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   font-size: 11px;

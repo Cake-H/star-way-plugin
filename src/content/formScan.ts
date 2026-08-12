@@ -1,7 +1,9 @@
 import type { PluginPageFormFieldDto, PluginPageFormSnapshotDto } from "../shared/pluginTypes";
 import {
   assignModuleClientFieldKeys,
+  clearSnapshotFieldPositions,
   dedupeSnapshotFieldsByLabel,
+  rememberSnapshotFieldPosition,
 } from "./formModule";
 import { pickPrimaryWritableControl, resolveNativeFillElement } from "./applyAssignments";
 import {
@@ -10,11 +12,18 @@ import {
   querySelectorDeep,
 } from "../shared/shadowSelect";
 
-const MAX_FIELDS = 200;
+/**
+ * 单页字段上限 120：服务端只取前 120 条，且 selector 白名单只认这批；
+ * 采集更多反而会让白名单外的字段在执行期无法定位。
+ */
+const MAX_FIELDS = 120;
 
-/** 常见网申「一行字段」外层容器（class 包含即匹配） */
+/** 主循环为复合成对补采预留的槽位：避免采满 120 后 ensureCompoundPairs 无法补齐另一半 */
+const PAIR_RESERVE = 8;
+
+/** 常见网申「一行字段」外层容器（class 包含即匹配）。模块级容器（.resume-module 等）放最后：
+ *  首个匹配即返回，若整模块被当成「一行」，复合字段/日期区间判断会跨条目混串 */
 const FIELD_ROW_SELECTORS = [
-  ".resume-module",
   ".form-item",
   ".el-form-item",
   ".el-form-item__content",
@@ -47,6 +56,8 @@ const FIELD_ROW_SELECTORS = [
   ".field-row",
   ".form-group",
   ".input-group",
+  /** 模块级容器兜底（可能包住多条目，仅在没有更细行容器时使用） */
+  ".resume-module",
 ];
 
 /** 在模块内查找「题目标题」文案的候选选择器（按优先级尝试） */
@@ -222,8 +233,30 @@ function resolveFieldCaption(el: HTMLElement): string {
   return "";
 }
 
+/** 自 el 向 stopAt 上溯生成相对路径（host 内多控件时区分具体控件用） */
+function buildRelativeControlPath(el: Element, stopAt: Element): string | null {
+  const segments: string[] = [];
+  let cur: Element | null = el;
+  let depth = 0;
+  while (cur && cur !== stopAt && depth < 6) {
+    const parent: HTMLElement | null = cur.parentElement;
+    if (!parent) return null;
+    const tag = cur.tagName.toLowerCase();
+    const sameTag = Array.from(parent.children).filter(
+      (c: Element) => c.tagName === cur!.tagName
+    );
+    segments.unshift(`${tag}:nth-of-type(${sameTag.indexOf(cur) + 1})`);
+    cur = parent;
+    depth++;
+  }
+  if (cur !== stopAt || !segments.length) return null;
+  return segments.join(" > ");
+}
+
 /**
  * 字节招聘等 Formily 表单项：`data-form-field-id` 在深层 div 上，比 body > div:nth 稳定。
+ * 注意：复合行（起止时间/个人证件）同一 host 内有多个控件，必须追加控件级相对路径，
+ * 否则两个子控件生成相同选择器，采集去重后会丢掉其中一行。
  */
 function buildFormilyFieldScopeSelector(el: HTMLElement): string | null {
   const host = el.closest("[data-form-field-id]");
@@ -242,14 +275,19 @@ function buildFormilyFieldScopeSelector(el: HTMLElement): string | null {
     ) as (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)[];
     if (!controls.includes(el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement))
       return null;
+    if (controls.length === 1) return sel;
+    const inner = buildRelativeControlPath(el, h);
+    if (!inner) return null;
+    const full = `${sel} ${inner}`;
+    if (document.querySelectorAll(full).length !== 1) return null;
+    return full;
   } catch {
     return null;
   }
-  return sel;
 }
 
-/** 生成尽量稳定且可被 querySelector 使用的 CSS 选择器 */
-export function buildStableSelector(el: Element): string | null {
+/** id / name / data-* 语义属性定位：DOM 结构调整后仍有效，远稳于 nth-of-type 全路径 */
+function buildAttributeSelector(el: HTMLElement): string | null {
   if (!(el instanceof HTMLElement)) return null;
   if (el.id) {
     const id = el.id.trim();
@@ -275,7 +313,34 @@ export function buildStableSelector(el: Element): string | null {
       /* ignore */
     }
   }
-  // 无 id/name 时用路径；可附加 class 缩小范围（同页多个 .input 时更稳）
+  // data-* 语义属性（排除 Vue scoped 等构建期噪声）；全局唯一才采用
+  for (const attr of Array.from(el.attributes)) {
+    const n = attr.name;
+    if (!n.startsWith("data-") || n.startsWith("data-v-")) continue;
+    const v = attr.value.trim();
+    if (!v || v.length > 80) continue;
+    const sel = `${el.tagName.toLowerCase()}[${n}="${escapeAttr(v)}"]`;
+    try {
+      if (document.querySelectorAll(sel).length === 1) return sel;
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (document.querySelectorAll(`[${n}="${escapeAttr(v)}"]`).length === 1)
+        return `[${n}="${escapeAttr(v)}"]`;
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+/** 生成尽量稳定且可被 querySelector 使用的 CSS 选择器 */
+export function buildStableSelector(el: Element): string | null {
+  if (!(el instanceof HTMLElement)) return null;
+  const byAttr = buildAttributeSelector(el);
+  if (byAttr) return byAttr;
+  // 无 id/name/data-* 时用路径；可附加 class 缩小范围（同页多个 .input 时更稳）
   const withClass = buildPathSelectorWithOptionalClass(el);
   if (withClass) return withClass;
   return buildPathSelector(el);
@@ -293,8 +358,8 @@ function buildFieldSelector(el: HTMLElement): string | null {
     return encodeShadowSelector(hostPart, inner);
   }
   return (
+    buildAttributeSelector(el) ??
     buildFormilyFieldScopeSelector(el) ??
-    buildStableSelector(el) ??
     buildPathSelectorWithOptionalClass(el) ??
     buildPathSelector(el)
   );
@@ -486,8 +551,19 @@ function rowLooksLikeStrongIdNumberField(rowHay: string): boolean {
 }
 
 /**
+ * 证件语境（类型下拉 + 号码输入的复合行）：号码位必须标 id_number。
+ * local_number 专指手机号本地号码，证件行误标会导致服务端生成错误的 subAssignments。
+ */
+function rowLooksLikeIdContext(rowHay: string): boolean {
+  if (rowLooksLikeStrongIdNumberField(rowHay)) return true;
+  return /证件|身份证|护照|港澳通行证|台胞证|个人证件/.test(rowHay);
+}
+
+/**
  * 同一视觉行内「区号/证件类型 + 号码」等：为子控件打 compoundSegment，便于后端 subAssignments。
  * 支持：原生 select + input；Semi/Arco「伪下拉」+ 号码框（字节常见）。
+ * 取值语义：手机区号行 = dial_code + local_number；证件行 = id_type + id_number；
+ * 其他无法确定语义的左右结构标 part（勿复用 local_number，它专指手机号本地号码）。
  */
 function inferCompoundSegment(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
@@ -511,16 +587,20 @@ function inferCompoundSegment(
   const hasPseudoPair = pseudoHosts.length > 0 && textish.length > 0;
   if (!hasNativePair && !hasPseudoPair) return undefined;
 
-  if (hasNativePair) {
+  // 伪下拉 chrome 内的 input 属于「选择器」侧，即使行内同时有原生 select 也不按号码位处理
+  const elInPseudoChrome =
+    el instanceof HTMLInputElement && isInsidePseudoSelectChrome(el, row);
+
+  if (hasNativePair && !elInPseudoChrome) {
     if (el instanceof HTMLSelectElement) {
-      if (/证件|身份证|护照|类型|type/i.test(rowHay)) return "id_type";
-      if (/区号|国家|\+86|手机|电话|dial/i.test(rowHay)) return "dial_code";
-      return "compound_select";
+      if (rowLooksLikeIdContext(rowHay)) return "id_type";
+      // local_number 专指手机号本地号码：仅手机号语境命中才给；「国家/地区+地址」等行标 part
+      if (rowLooksLikePhoneContext(rowHay) || /dial/i.test(rowHay)) return "dial_code";
+      return "part";
     }
-    if (el instanceof HTMLTextAreaElement) return "local_number";
-    if (rowLooksLikePhoneContext(rowHay) && !rowLooksLikeStrongIdNumberField(rowHay)) return "local_number";
-    if (rowLooksLikeStrongIdNumberField(rowHay)) return "id_number";
-    return "local_number";
+    if (rowLooksLikeIdContext(rowHay)) return "id_number";
+    if (rowLooksLikePhoneContext(rowHay) || /dial/i.test(rowHay)) return "local_number";
+    return "part";
   }
 
   if (hasPseudoPair) {
@@ -531,14 +611,14 @@ function inferCompoundSegment(
       const isPhoneOrIdRow =
         /手机|电话|区号|\+|\b86\b|证件|身份证|护照|证件类型|证件号|个人证件|号码/i.test(rowHay);
       if (!isPhoneOrIdRow) return undefined;
-      if (/证件|身份证|护照|类型|个人证件|身份/i.test(rowHay)) return "id_type";
-      if (/区号|手机|电话|dial/i.test(rowHay)) return "dial_code";
-      return "compound_select";
+      if (rowLooksLikeIdContext(rowHay)) return "id_type";
+      if (rowLooksLikePhoneContext(rowHay)) return "dial_code";
+      return "part";
     }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      if (rowLooksLikePhoneContext(rowHay) && !rowLooksLikeStrongIdNumberField(rowHay)) return "local_number";
-      if (rowLooksLikeStrongIdNumberField(rowHay)) return "id_number";
-      return "local_number";
+      if (rowLooksLikeIdContext(rowHay)) return "id_number";
+      if (rowLooksLikePhoneContext(rowHay)) return "local_number";
+      return "part";
     }
   }
   return undefined;
@@ -577,27 +657,90 @@ function inferInteractionMode(
  * 与后端 PluginPageFormFieldDto.interactionMode 建议枚举对齐；
  * 执行阶段对 combobox_typeahead / composite_left_select / date_picker 等走专用写回（见 applyAssignments）。
  */
+/** 日期选择器外壳（Semi/Arco/Ant/美团/饿了么/京东/TDesign/Naive 等） */
+const DATE_PICKER_SHELL_SEL =
+  '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"]';
+
+/** 输入框是否日期语义（picker 外壳 / type=date|month / 占位符日期样） */
+function isDateLikeInput(inp: HTMLInputElement): boolean {
+  const t = (inp.type || "text").toLowerCase();
+  if (t === "date" || t === "month") return true;
+  if (!["text", ""].includes(t)) return false;
+  if (inp.closest(DATE_PICKER_SHELL_SEL)) return true;
+  const ph = (inp.getAttribute("placeholder") || "").trim();
+  return (
+    /^(入学|毕业|开始|结束|出生|日期|时间)/.test(ph) ||
+    /^\d{4}[-/.]/.test(ph) ||
+    /请选择.{0,2}(日期|时间)/.test(ph)
+  );
+}
+
+/** 行内全部日期语义输入框，按视觉顺序（先上后下、先左后右）排序 */
+function collectDateishInputsInRow(row: Element): HTMLInputElement[] {
+  const list = Array.from(row.querySelectorAll("input")).filter(
+    (inp): inp is HTMLInputElement =>
+      inp instanceof HTMLInputElement && isVisible(inp) && isDateLikeInput(inp)
+  );
+  list.sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return ra.top - rb.top || ra.left - rb.left;
+  });
+  return list;
+}
+
+/**
+ * 明确非日期语义的题面词：控件题面/占位符含这些词（如「职位名称」）时，
+ * 不得因行内其他位置出现「开始/结束时间」而把该控件标成日期分段 ——
+ * 美团实测「职位名称」被误标 date_start 即此路径（行容器过宽，rowHay 命中日期词）。
+ */
+const NON_DATE_CAPTION_RE =
+  /职位|岗位|职务|公司|单位|学校|专业|学院|名称|描述|职责|内容|地址|姓名|部门|角色|电话|邮箱/;
+
+/**
+ * 日期区间分段（M2 问题 2）：「起止时间」一行两个日期框时必须成对采集 date_start + date_end。
+ * 优先级：行内多日期框按位置（最左=开始、最右=结束）> 控件自身题面/占位符关键词 > 行题面关键词。
+ * 共享题面（如整行都叫「起止时间」）不再让两个框拿到相同分段。
+ */
 function inferDateCompoundSegment(el: HTMLInputElement): string | undefined {
-  const hay = (
-    resolveFieldCaption(el) +
-    (el.getAttribute("placeholder") || "") +
-    (findFieldRowRoot(el)?.textContent || "")
+  const row = findFieldRowRoot(el) ?? el.closest("[data-form-field-id]");
+  if (row) {
+    const dates = collectDateishInputsInRow(row);
+    if (dates.length >= 2 && dates.includes(el)) {
+      const i = dates.indexOf(el);
+      if (i === 0) return "date_start";
+      if (i === dates.length - 1) return "date_end";
+      return undefined;
+    }
+  }
+  const own = (
+    resolveFieldCaption(el) + (el.getAttribute("placeholder") || "")
   ).replace(/\s+/g, " ");
-  if (/入学|开始|start|入职|生效/i.test(hay)) return "date_start";
-  if (/毕业|结束|end|离职|到期/i.test(hay)) return "date_end";
+  // 控件有明确非日期题面且不在日期选择器外壳内：行级日期词与它无关，直接排除
+  if (!isDateLikeInput(el) && NON_DATE_CAPTION_RE.test(own)) return undefined;
+  if (/入学|开始|start|入职|生效/i.test(own)) return "date_start";
+  if (/毕业|结束|end|离职|到期/i.test(own)) return "date_end";
+  // 行级兜底：仅日期语义控件（picker 外壳/日期占位符/无自身题面）才采信行题面
+  if (row && (isDateLikeInput(el) || !own.trim())) {
+    const rowHay = (own + (row.textContent || "")).replace(/\s+/g, " ");
+    if (/入学|开始|start|入职|生效/i.test(rowHay)) return "date_start";
+    if (/毕业|结束|end|离职|到期/i.test(rowHay)) return "date_end";
+  }
   return undefined;
 }
 
 function inferDatePickerInteractionMode(el: HTMLInputElement): string | undefined {
   const t = (el.type || "text").toLowerCase();
-  const inPickerShell = !!el.closest(
-    '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"]'
-  );
+  const inPickerShell = !!el.closest(DATE_PICKER_SHELL_SEL);
   const ph = (el.getAttribute("placeholder") || "").trim();
+  const own = (resolveFieldCaption(el) + " " + ph).replace(/\s+/g, " ");
+  // 明确非日期题面（职位名称等）不采信行文本里的日期词，避免误判 date_picker
+  if (!inPickerShell && t !== "date" && t !== "month" && NON_DATE_CAPTION_RE.test(own))
+    return undefined;
+  // 行文本仅对日期语义控件（picker 外壳/日期占位/无自身题面）开放
+  const includeRow = inPickerShell || isDateLikeInput(el) || !own.trim();
   const hay = (
-    resolveFieldCaption(el) +
-    ph +
-    (findFieldRowRoot(el)?.textContent || "")
+    own + (includeRow ? findFieldRowRoot(el)?.textContent || "" : "")
   ).replace(/\s+/g, " ");
   const dateLike =
     inPickerShell ||
@@ -632,7 +775,8 @@ function resolveSnapshotInteractionMode(
   if (
     compoundSegment === "dial_code" ||
     compoundSegment === "id_type" ||
-    compoundSegment === "compound_select"
+    compoundSegment === "compound_select" ||
+    compoundSegment === "part"
   ) {
     return typeahead ? "combobox_typeahead" : "composite_left_select";
   }
@@ -656,11 +800,44 @@ const OPTION_SAMPLE_SEL =
     ".semi-select-option-text",
     ".arco-select-option",
     ".arco-select-option-content",
+    ".ant-select-item-option",
     ".ant-select-item-option-content",
+    ".el-select-dropdown__item",
     ".mtd-select-item",
     ".lion-select-item",
+    ".t-select-option",
+    ".n-base-select-option",
+    ".byted-select-option",
+    ".ud-select-option",
     "[class*='select-option']",
+    "[class*='select-item']",
   ].join(",");
+
+/**
+ * 下拉弹层容器兜底：美团 mtd 等组件库弹层不带 role=listbox、input 也无 aria-controls，
+ * 仅靠 listbox 探测会全空（optionLabelsSample 全 null 的主因之一）。
+ */
+const TYPEAHEAD_POPUP_SEL = [
+  ".ant-select-dropdown",
+  ".semi-select-option-list",
+  ".semi-select-dropdown",
+  ".arco-select-popup",
+  ".arco-trigger-popup",
+  ".el-select-dropdown",
+  ".t-select__dropdown",
+  ".n-base-select-menu",
+  ".mtd-select-dropdown",
+  ".lion-select-dropdown",
+  "[class*='select-dropdown']",
+  "[class*='SelectDropdown']",
+  "[class*='select-popup']",
+].join(",");
+
+function isElementVisibleDeep(n: Element): boolean {
+  if (!(n instanceof HTMLElement)) return false;
+  const st = window.getComputedStyle(n);
+  return st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0;
+}
 
 /** 联想/下拉已展开时采集可见候选项（≤40） */
 function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
@@ -693,16 +870,38 @@ function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
   if (out.length === 0 && rid) tryRoot(document);
 
   if (out.length === 0) {
+    const visibleBoxes: Element[] = [];
     walkOpenShadows(document, (r) => {
       r.querySelectorAll('[role="listbox"]').forEach((lb) => {
         const st = window.getComputedStyle(lb as HTMLElement);
         if (st.display === "none" || st.visibility === "hidden") return;
-        lb.querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
-          const t = n.textContent;
-          if (t) push(t);
-        });
+        visibleBoxes.push(lb);
       });
     });
+    // 仅当全页恰有一个可见 listbox 时才采：多个可见时归属无法确定，防采到上一个下拉的选项
+    if (visibleBoxes.length === 1) {
+      visibleBoxes[0]!.querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
+        const t = n.textContent;
+        if (t) push(t);
+      });
+    }
+  }
+
+  if (out.length === 0) {
+    const popups: HTMLElement[] = [];
+    walkOpenShadows(document, (r) => {
+      r.querySelectorAll(TYPEAHEAD_POPUP_SEL).forEach((n) => {
+        if (isElementVisibleDeep(n)) popups.push(n as HTMLElement);
+      });
+    });
+    // 嵌套弹层（trigger-popup 包 dropdown）只取最内层；全页恰一个可见弹层才采，防归属错配
+    const leaves = popups.filter((p) => !popups.some((o) => o !== p && p.contains(o)));
+    if (leaves.length === 1) {
+      leaves[0]!.querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
+        const t = n.textContent;
+        if (t) push(t);
+      });
+    }
   }
 
   return out.slice(0, max);
@@ -742,19 +941,159 @@ function sampleNativeSelectOptions(sel: HTMLSelectElement, max: number): string[
 }
 
 /**
+ * select 的 currentValue：仅当当前选中项像「真实取值」时返回 value；
+ * 占位首项（disabled、空 value、文案为「请选择」类）视为未填写 —— 与后端
+ * 「currentValue 非空 = 用户/站点已填，不覆盖」的语义对齐，避免占位项被误判为已有值。
+ */
+function snapshotSelectCurrentValue(sel: HTMLSelectElement): string {
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt) return "";
+  const text = (opt.textContent || opt.label || "").replace(/\s+/g, " ").trim();
+  const val = (opt.value || "").trim();
+  if (!val && !text) return "";
+  if (opt.disabled) return "";
+  if (/^(请选择|请选|选择|please select|select\b|未选择)/i.test(text)) return "";
+  if (!val && sel.selectedIndex === 0) return "";
+  return sel.value;
+}
+
+/** 学校/城市等远程联想：空打开无候选，需关键词触发列表（采样只为让服务端对齐文案格式） */
+function probeKeywordForTypeahead(
+  label?: string | null,
+  placeholder?: string | null
+): string | null {
+  const hay = `${label || ""} ${placeholder || ""}`;
+  if (/学校|院校|大学|school|university|college/i.test(hay)) return "大学";
+  if (/城市|地区|省份|户籍|籍贯|居住|city|province/i.test(hay)) return "北京";
+  return null;
+}
+
+function dispatchKeyForProbe(el: Element, key: string): void {
+  const init = { key, code: key, bubbles: true, cancelable: true, view: window };
+  try {
+    el.dispatchEvent(new KeyboardEvent("keydown", init));
+    el.dispatchEvent(new KeyboardEvent("keyup", init));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 组件库下拉（Semi/Arco/美团 mtd…）监听 pointer/mouse 序列与 focus，单次 host.click()
+ * 常开不了列表 —— 按真实用户操作派发 pointerdown → mousedown → focus → pointerup →
+ * mouseup → click，再补 ArrowDown 触发惰性渲染的列表。
+ */
+async function openDropdownForProbe(
+  host: HTMLElement,
+  ctrl: HTMLInputElement
+): Promise<void> {
+  try {
+    host.scrollIntoView({ block: "center", behavior: "instant" });
+  } catch {
+    /* ignore */
+  }
+  const init: MouseEventInit = { bubbles: true, cancelable: true, view: window };
+  try {
+    host.dispatchEvent(
+      new PointerEvent("pointerdown", { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true })
+    );
+    host.dispatchEvent(new MouseEvent("mousedown", init));
+  } catch {
+    /* ignore */
+  }
+  try {
+    ctrl.focus({ preventScroll: true });
+  } catch {
+    /* ignore */
+  }
+  try {
+    host.dispatchEvent(
+      new PointerEvent("pointerup", { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true })
+    );
+    host.dispatchEvent(new MouseEvent("mouseup", init));
+    host.dispatchEvent(new MouseEvent("click", init));
+  } catch {
+    try {
+      host.click();
+    } catch {
+      /* ignore */
+    }
+  }
+  dispatchKeyForProbe(ctrl, "ArrowDown");
+  await sleepMs(60);
+}
+
+/** 原生 value setter + input 事件写探测关键词（React 受控框需重置 _valueTracker） */
+function setProbeText(el: HTMLInputElement, value: string): void {
+  const tracker = (el as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker;
+  if (tracker) {
+    try {
+      tracker.setValue(el.value);
+    } catch {
+      /* ignore */
+    }
+  }
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  try {
+    if (setter) setter.call(el, value);
+    else el.value = value;
+  } catch {
+    /* ignore */
+  }
+  try {
+    el.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertReplacementText",
+        data: value,
+      })
+    );
+  } catch {
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
+async function closeProbeOverlay(ctrl: HTMLInputElement): Promise<void> {
+  dispatchKeyForProbe(ctrl, "Escape");
+  dismissOpenOverlays();
+  try {
+    ctrl.blur();
+  } catch {
+    /* ignore */
+  }
+  await sleepMs(120);
+}
+
+/**
  * 采集后轻量探测：对未展开的下拉/联想框点开一次，填充 optionLabelsSample（≤40），再 Esc 关闭。
  * 供大模型对齐「学校 / 学历 / 证件类型」等选项文案。
+ * 远程联想框（学校/城市）空打开无候选时，按题面用「大学」「北京」等关键词触发列表再采，
+ * 采样后恢复原值；全程受总时间预算约束，避免大表单探测拖慢采集。
  */
 export async function enrichSnapshotWithDropdownSamples(
   fields: PluginPageFormFieldDto[],
-  opts?: { maxProbes?: number; delayMs?: number }
+  opts?: { maxProbes?: number; budgetMs?: number }
 ): Promise<void> {
   const maxProbes = opts?.maxProbes ?? 32;
-  const delayMs = opts?.delayMs ?? 200;
+  const deadline = Date.now() + (opts?.budgetMs ?? 15000);
   let probes = 0;
 
+  const pollSamples = async (
+    ctrl: HTMLInputElement,
+    timeoutMs: number
+  ): Promise<string[]> => {
+    const start = Date.now();
+    for (;;) {
+      const s = sampleTypeaheadOptionsNearby(ctrl, 40);
+      if (s.length) return s;
+      if (Date.now() - start >= timeoutMs) return [];
+      await sleepMs(130);
+    }
+  };
+
   for (const f of fields) {
-    if (probes >= maxProbes) break;
+    if (probes >= maxProbes || Date.now() > deadline) break;
     const mode = (f.interactionMode || "").toLowerCase();
     if (!["combobox_typeahead", "composite_left_select", "single_select"].includes(mode)) continue;
     if (f.optionLabelsSample?.length) continue;
@@ -779,37 +1118,203 @@ export async function enrichSnapshotWithDropdownSamples(
     if (!(ctrl instanceof HTMLInputElement)) continue;
     const host =
       ctrl.closest(
-        '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select'
+        '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select'
       ) ?? ctrl;
+    if (!(host instanceof HTMLElement)) continue;
+
+    // 无论是否采到样本都计入探测预算：避免大量无菜单字段点击导致探测失控
+    probes++;
+    const origValue = ctrl.value;
     try {
-      if (host instanceof HTMLElement) host.click();
+      await openDropdownForProbe(host, ctrl);
+      let samples = await pollSamples(ctrl, 650);
+      if (!samples.length && !ctrl.readOnly && !ctrl.disabled) {
+        const kw = probeKeywordForTypeahead(f.labelText, f.placeholder);
+        if (kw) {
+          setProbeText(ctrl, kw);
+          samples = await pollSamples(ctrl, 900);
+          setProbeText(ctrl, origValue);
+        }
+      }
+      if (samples.length) {
+        f.optionLabelsSample = samples;
+      }
     } catch {
       /* ignore */
     }
-    await sleepMs(delayMs);
+    await closeProbeOverlay(ctrl);
+  }
+}
+
+/** 为单个控件构建快照字段 DTO（selector 生成失败返回 null） */
+function snapshotFieldDto(
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  compoundSegment: string | undefined
+): PluginPageFormFieldDto | null {
+  const selector = buildFieldSelector(el);
+  if (!selector) return null;
+  rememberSnapshotFieldPosition(selector, el);
+
+  const tagName = el.tagName.toLowerCase();
+  let inputType: string | undefined;
+  if (el instanceof HTMLInputElement) inputType = el.type || "text";
+
+  const caption = resolveFieldCaption(el);
+  const interactionMode = resolveSnapshotInteractionMode(el, compoundSegment);
+  let optionLabelsSample: string[] | undefined;
+  if (el instanceof HTMLSelectElement) {
+    const opts = sampleNativeSelectOptions(el, 40);
+    if (opts.length) optionLabelsSample = opts;
+  } else if (
+    interactionMode === "combobox_typeahead" ||
+    interactionMode === "composite_left_select"
+  ) {
+    const nearby = sampleTypeaheadOptionsNearby(el, 40);
+    if (nearby.length) optionLabelsSample = nearby;
+  }
+
+  const formilyAnchor = el.closest("[data-form-field-id]");
+  const dataFormFieldId =
+    formilyAnchor?.getAttribute("data-form-field-id")?.trim() ||
+    el.getAttribute("data-form-field-id")?.trim() ||
+    undefined;
+  const i18nLabel =
+    formilyAnchor?.getAttribute("data-form-field-i18n-name")?.trim() ||
+    el.getAttribute("data-form-field-i18n-name")?.trim() ||
+    undefined;
+
+  return {
+    selector,
+    tagName,
+    inputType,
+    name: el.getAttribute("name") || undefined,
+    id: el.id || undefined,
+    labelText: caption || undefined,
+    placeholder: el.getAttribute("placeholder") || undefined,
+    currentValue:
+      el instanceof HTMLSelectElement
+        ? snapshotSelectCurrentValue(el)
+        : el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")
+          ? el.checked
+            ? el.value || "on"
+            : ""
+          : (el as HTMLInputElement | HTMLTextAreaElement).value?.slice(0, 500) ?? "",
+    visible: true,
+    dataFormFieldId,
+    i18nLabel,
+    compoundSegment: compoundSegment ?? undefined,
+    interactionMode: interactionMode ?? undefined,
+    optionLabelsSample,
+  };
+}
+
+/** 行内尚未采集的「类下拉」控件（原生 select 或伪下拉内 input），供复合行补采类型/区号半 */
+function findRowSelectLikeControl(
+  row: Element,
+  taken: Set<HTMLElement>
+): HTMLInputElement | HTMLSelectElement | null {
+  const natives = Array.from(row.querySelectorAll("select")).filter(
+    (s): s is HTMLSelectElement =>
+      s instanceof HTMLSelectElement && isVisible(s) && !taken.has(s)
+  );
+  if (natives.length === 1) return natives[0]!;
+  if (natives.length > 1) return null;
+  for (const host of findRowPseudoSelectHosts(row)) {
+    const inner = host.querySelector("input");
+    if (inner instanceof HTMLInputElement && !taken.has(inner)) return inner;
+  }
+  return null;
+}
+
+/**
+ * 复合字段成对兜底（M2 问题 2）：同一视觉行的复合控件必须每个可编辑子控件各采一行。
+ * 若只采到一半（如仅 date_end / 仅 id_number），在行内找回另一半补齐：
+ * - 日期区间：date_start ↔ date_end；
+ * - 证件：id_type ↔ id_number；手机号：dial_code ↔ local_number。
+ * 仅当行内恰好能唯一确定另一半控件时才补，拿不准不补（错补比缺行危害大）。
+ */
+function ensureCompoundPairs(fields: PluginPageFormFieldDto[], seen: Set<string>): void {
+  type Entry = { f: PluginPageFormFieldDto; el: HTMLElement };
+  const byRow = new Map<Element, Entry[]>();
+
+  for (const f of fields) {
+    if (!f.compoundSegment?.trim() || !f.selector?.trim()) continue;
+    let node: Element | null = null;
     try {
-      ctrl.focus({ preventScroll: true });
+      node = querySelectorDeep(document, f.selector);
     } catch {
-      /* ignore */
+      continue;
     }
-    const samples = sampleTypeaheadOptionsNearby(ctrl, 40);
-    dismissOpenOverlays();
-    await sleepMs(90);
-    if (samples.length) {
-      f.optionLabelsSample = samples;
-      probes++;
+    if (!(node instanceof HTMLElement)) continue;
+    const ctrl = resolveNativeFillElement(node) ?? node;
+    const row = findFieldRowRoot(ctrl) ?? ctrl.closest("[data-form-field-id]");
+    if (!row) continue;
+    const arr = byRow.get(row) ?? [];
+    arr.push({ f, el: ctrl });
+    byRow.set(row, arr);
+  }
+
+  for (const [row, entries] of byRow) {
+    if (fields.length >= MAX_FIELDS) return;
+    const taken = new Set<HTMLElement>(entries.map((e) => e.el));
+    const segments = () => new Set(entries.map((e) => e.f.compoundSegment));
+
+    const tryAdd = (
+      ctrl: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null,
+      segment: string
+    ): void => {
+      if (!ctrl || taken.has(ctrl) || fields.length >= MAX_FIELDS) return;
+      const dto = snapshotFieldDto(ctrl, segment);
+      if (!dto || seen.has(dto.selector)) return;
+      seen.add(dto.selector);
+      fields.push(dto);
+      entries.push({ f: dto, el: ctrl });
+      taken.add(ctrl);
+    };
+
+    // 日期区间：缺另一半时，行内恰好剩一个日期框则补采
+    let segs = segments();
+    if (segs.has("date_start") !== segs.has("date_end")) {
+      const missing = segs.has("date_start") ? "date_end" : "date_start";
+      const spare = collectDateishInputsInRow(row).filter((i) => !taken.has(i));
+      if (spare.length === 1) tryAdd(spare[0]!, missing);
+    }
+
+    // 号码行：有号码缺类型/区号 → 补行内类下拉控件；有类型/区号缺号码 → 补行内唯一裸文本框
+    segs = segments();
+    const needSelectSide =
+      segs.has("id_number") && !segs.has("id_type")
+        ? "id_type"
+        : segs.has("local_number") && !segs.has("dial_code")
+          ? "dial_code"
+          : null;
+    if (needSelectSide) tryAdd(findRowSelectLikeControl(row, taken), needSelectSide);
+
+    segs = segments();
+    const needTextSide =
+      segs.has("id_type") && !segs.has("id_number")
+        ? "id_number"
+        : segs.has("dial_code") && !segs.has("local_number")
+          ? "local_number"
+          : null;
+    if (needTextSide) {
+      const spare = collectVisibleTextishInputsInRow(row).filter(
+        (i) => !taken.has(i) && !isInsidePseudoSelectChrome(i, row)
+      );
+      if (spare.length === 1) tryAdd(spare[0]!, needTextSide);
     }
   }
 }
 
 /** 采集当前页表单快照，供 POST /resume/autofill-plan */
 export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
+  clearSnapshotFieldPositions();
   const fields: PluginPageFormFieldDto[] = [];
   const seen = new Set<string>();
 
   const candidates = collectFormControlElements(document);
   for (const node of candidates) {
-    if (fields.length >= MAX_FIELDS) break;
+    if (fields.length >= MAX_FIELDS - PAIR_RESERVE) break;
     try {
       if (!(node instanceof HTMLElement)) continue;
       if (!isVisible(node)) continue;
@@ -837,67 +1342,17 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
         }
       }
 
-      const selector = buildFieldSelector(el);
-      if (!selector || seen.has(selector)) continue;
-      seen.add(selector);
-
-      const tagName = el.tagName.toLowerCase();
-      let inputType: string | undefined;
-      if (el instanceof HTMLInputElement) inputType = el.type || "text";
-
-      const caption = resolveFieldCaption(el);
-      const interactionMode = resolveSnapshotInteractionMode(el, compoundSegment);
-      let optionLabelsSample: string[] | undefined;
-      if (el instanceof HTMLSelectElement) {
-        const opts = sampleNativeSelectOptions(el, 40);
-        if (opts.length) optionLabelsSample = opts;
-      } else if (
-        interactionMode === "combobox_typeahead" ||
-        interactionMode === "composite_left_select"
-      ) {
-        const nearby = sampleTypeaheadOptionsNearby(el, 40);
-        if (nearby.length) optionLabelsSample = nearby;
-      }
-
-      const formilyAnchor = el.closest("[data-form-field-id]");
-      const dataFormFieldId =
-        formilyAnchor?.getAttribute("data-form-field-id")?.trim() ||
-        el.getAttribute("data-form-field-id")?.trim() ||
-        undefined;
-      const i18nLabel =
-        formilyAnchor?.getAttribute("data-form-field-i18n-name")?.trim() ||
-        el.getAttribute("data-form-field-i18n-name")?.trim() ||
-        undefined;
-
-      fields.push({
-        selector,
-        tagName,
-        inputType,
-        name: el.getAttribute("name") || undefined,
-        id: el.id || undefined,
-        labelText: caption || undefined,
-        placeholder: el.getAttribute("placeholder") || undefined,
-        currentValue:
-          el instanceof HTMLSelectElement
-            ? el.value
-            : el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")
-              ? el.checked
-                ? el.value || "on"
-                : ""
-              : (el as HTMLInputElement | HTMLTextAreaElement).value?.slice(0, 500) ?? "",
-        visible: true,
-        dataFormFieldId,
-        i18nLabel,
-        compoundSegment: compoundSegment ?? undefined,
-        interactionMode: interactionMode ?? undefined,
-        optionLabelsSample,
-      });
+      const dto = snapshotFieldDto(el, compoundSegment ?? undefined);
+      if (!dto || seen.has(dto.selector)) continue;
+      seen.add(dto.selector);
+      fields.push(dto);
     } catch {
       /* 个别异常节点跳过，避免整页采集失败 */
     }
   }
 
   assignModuleClientFieldKeys(fields);
+  ensureCompoundPairs(fields, seen);
   const deduped = dedupeSnapshotFieldsByLabel(fields);
 
   return {

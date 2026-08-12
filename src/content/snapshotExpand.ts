@@ -1,8 +1,21 @@
 import { refreshAutofillHighlightShadowStyles } from "./fillHighlights";
 import { countModuleRowsInScope } from "./formModule";
+import { countNativeFormControlsApprox } from "./formScan";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 点击「添加」后轮询等待新行渲染（DOM 控件数增长），末次点击同样要等，否则赶不上采集 */
+async function waitForControlGrowth(before: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(160);
+    if (countNativeFormControlsApprox() > before) {
+      await sleep(120);
+      return;
+    }
+  }
 }
 
 /** 可重复行模块：标题文案用于定位「添加」；signal 与 autofill-context 归一化后的条数 key 一致 */
@@ -149,6 +162,9 @@ function isLikelyNavOrChrome(el: HTMLElement): boolean {
 
 function isClickableVisible(el: HTMLElement): boolean {
   if (el.hasAttribute("disabled")) return false;
+  if (el.getAttribute("aria-disabled") === "true") return false;
+  if (el.classList.contains("is-disabled") || el.classList.contains("disabled"))
+    return false;
   const al = (el.getAttribute("aria-label") || "").trim();
   if (al && textLooksLikeAddControl(al)) return true;
   const st = window.getComputedStyle(el);
@@ -276,7 +292,8 @@ function countNumberedModuleTitlesInScope(scope: Element, signal: string): numbe
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       const n = parseInt(m[1], 10);
-      if (Number.isFinite(n)) max = Math.max(max, n);
+      // 上限 20：标题后紧跟的年份（如「工作经历 2021.03-…」）不能被当成已有条数
+      if (Number.isFinite(n) && n >= 1 && n <= 20) max = Math.max(max, n);
     }
   }
   return max;
@@ -440,14 +457,19 @@ export async function expandResumeSectionsBeforeSnapshot(
   const totalBudget = MAX_EXPAND_CLICKS_STRUCTURED;
   let spent = 0;
 
-  /** 同一 DOM「添加」可连点多次，上限为该模块仍需补的行数 */
+  /** 同一 DOM「添加」可连点多次，上限为该模块仍需补的行数；toggle 类（展开/更多）最多一次 */
   const clicksPerAddTarget = new Map<HTMLElement, number>();
 
   const tryClickRow = (el: HTMLElement | null, maxForThisSignal: number): boolean => {
     if (!el) return false;
     const t = normalizeAddClickTarget(el);
+    const text = (t.textContent || t.getAttribute("aria-label") || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    // 「展开/显示更多」是 toggle：重复点击会重新收起已有行
+    const cap = /展开|显示更多|查看更多/.test(text) ? 1 : maxForThisSignal;
     const prev = clicksPerAddTarget.get(t) ?? 0;
-    if (prev >= maxForThisSignal) return false;
+    if (prev >= cap) return false;
     clicksPerAddTarget.set(t, prev + 1);
     safeClick(t);
     return true;
@@ -473,10 +495,12 @@ export async function expandResumeSectionsBeforeSnapshot(
           null;
         if (btn) break;
       }
+      const beforeControls = countNativeFormControlsApprox();
       if (!tryClickRow(btn, need)) break;
       done++;
       spent++;
-      if (done < need) await sleep(480);
+      // 等新行渲染完成（含最后一次点击），避免快照漏采刚展开的行
+      await waitForControlGrowth(beforeControls, done < need ? 600 : 1200);
     }
   }
 

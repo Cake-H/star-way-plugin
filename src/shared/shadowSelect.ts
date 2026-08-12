@@ -74,5 +74,12 @@ export function pathWithinShadowRoot(el: Element, sr: ShadowRoot): string {
     segments.unshift(`${tag}:nth-of-type(${nth})`);
     cur = parent;
   }
+  if (!segments.length) {
+    // el 是 shadowRoot 的直接子节点：用自身在根下的位置，空路径会让 querySelector 失败丢字段
+    const tag = el.tagName.toLowerCase();
+    const sameTag = Array.from(sr.children).filter((c) => c.tagName === el.tagName);
+    const nth = sameTag.indexOf(el) + 1;
+    return `${tag}:nth-of-type(${Math.max(1, nth)})`;
+  }
   return segments.join(" > ");
 }

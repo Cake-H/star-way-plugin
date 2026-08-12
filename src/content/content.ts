@@ -3,6 +3,7 @@ import {
   applyAutofillAssignmentsProgressive,
   expandAssignmentSteps,
   resetAutofillCascadeState,
+  setAutofillDateFieldPrecision,
   sortAssignmentsByOrder,
 } from "./applyAssignments";
 import { collectPageFormSnapshot, enrichSnapshotWithDropdownSamples } from "./formScan";
@@ -16,6 +17,7 @@ import {
 } from "./fillHighlights";
 import { fillPageFromResume } from "../shared/fill";
 import { getMappings, getResumeCache } from "../shared/storage";
+import { restoreFloatPanelIfNeeded, toggleFloatPanel } from "./floatPanel";
 import type {
   PluginBlockedFieldDto,
   PluginFieldAssignmentDto,
@@ -23,6 +25,7 @@ import type {
 
 type ContentMsg =
   | { type: "RUN_FILL" }
+  | { type: "TOGGLE_FLOAT_PANEL" }
   | {
       type: "COLLECT_SNAPSHOT";
       /** 仅来自 GET autofill-context 的模块条数（采快照前按条数补行，不经本地简历） */
@@ -37,9 +40,22 @@ type ContentMsg =
       snapshotFieldLabels?: (string | null)[];
       /** 服务端判定需人工的控件（只读/验证码/附件等） */
       blockedFields?: PluginBlockedFieldDto[];
+      /**
+       * 增量/终态补填批次为 true：不清除已有 fill 标记与高亮（partialResult 期间
+       * 已填的控件保留「已完成」描边，也不会被重复写入）。
+       */
+      preserveMarks?: boolean;
+      /** autofill-context 的日期精度映射（clientFieldKey 模式 → date / year_month） */
+      dateFieldPrecision?: Record<string, string> | null;
     };
 
 const G = globalThis as typeof globalThis & { __SMARTAPPLY_CS_LISTENER__?: boolean };
+
+/**
+ * APPLY_ASSIGNMENTS 串行队列：渐进写入一批耗时数秒~数十秒，增量/终态批次
+ * 若并发执行会互相 clearFillMarks、重置级联状态，导致同一控件被交叉重复写入。
+ */
+let applyAssignmentsQueue: Promise<unknown> = Promise.resolve();
 
 /** 防止 scripting.executeScript 二次注入时重复注册 onMessage */
 if (G.__SMARTAPPLY_CS_LISTENER__) {
@@ -48,6 +64,15 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
   G.__SMARTAPPLY_CS_LISTENER__ = true;
 
   chrome.runtime.onMessage.addListener((msg: ContentMsg, _s, sendResponse) => {
+    if (msg?.type === "TOGGLE_FLOAT_PANEL") {
+      // 仅顶层 frame 响应：content script 注入所有 frame，避免 iframe 里也弹悬浮窗
+      if (window.top === window.self) {
+        const open = toggleFloatPanel();
+        sendResponse({ ok: true, open });
+      }
+      return true;
+    }
+
     if (msg?.type === "RUN_FILL") {
       void (async () => {
         try {
@@ -93,62 +118,81 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
     }
 
     if (msg?.type === "APPLY_ASSIGNMENTS") {
-      void (async () => {
-        try {
-          const labels = msg.snapshotFieldLabels;
-          const assign = (msg.assignments ?? []).map((a, i) => ({
-            ...a,
-            labelText: a.labelText ?? labels?.[i] ?? null,
-          }));
-          const progressive = msg.progressive === true;
-          const ordered = sortAssignmentsByOrder(assign);
-          const toApply = progressive
-            ? ordered.flatMap(expandAssignmentSteps)
-            : ordered;
-          const delay =
-            typeof msg.stepDelayMs === "number" ? msg.stepDelayMs : 680;
-          const clearFillMarks = () => {
-            document.querySelectorAll("[data-sa-filled]").forEach((n) => {
-              if (n instanceof HTMLElement) n.removeAttribute("data-sa-filled");
-            });
-          };
-          resetAutofillCascadeState();
-          if (progressive && toApply.length > 0) {
-            clearFillMarks();
-            clearAllFieldHighlights();
-            const { applied, skipped, fieldResults } =
-              await applyAutofillAssignmentsProgressive(toApply, {
-                stepDelayMs: delay,
-                pauseBeforeWriteMs: 260,
-                pauseAfterWriteMs: 200,
-                onStep: ({ phase, appliedThis, assignment }) => {
-                  if (phase === "before") {
-                    setAutofillStepHighlight(assignment);
-                  } else if (!appliedThis) {
-                    markAutofillStepSkipped(assignment);
-                  }
-                },
+      const run = applyAssignmentsQueue.then(() =>
+        (async () => {
+          try {
+            const labels = msg.snapshotFieldLabels;
+            const assign = (msg.assignments ?? []).map((a, i) => ({
+              ...a,
+              labelText: a.labelText ?? labels?.[i] ?? null,
+            }));
+            const progressive = msg.progressive === true;
+            const ordered = sortAssignmentsByOrder(assign);
+            const toApply = progressive
+              ? ordered.flatMap(expandAssignmentSteps)
+              : ordered;
+            const delay =
+              typeof msg.stepDelayMs === "number" ? msg.stepDelayMs : 680;
+            const clearFillMarks = () => {
+              document.querySelectorAll("[data-sa-filled]").forEach((n) => {
+                if (n instanceof HTMLElement) n.removeAttribute("data-sa-filled");
               });
-            finalizeAutofillStepHighlights();
-            highlightBlockedFields(msg.blockedFields ?? []);
-            sendResponse({ ok: true, applied, skipped, fieldResults });
-          } else {
-            clearFillMarks();
-            clearAllFieldHighlights();
-            const { applied, skipped, fieldResults } = await applyAutofillAssignments(toApply);
-            highlightBlockedFields(msg.blockedFields ?? []);
-            sendResponse({ ok: true, applied, skipped, fieldResults });
+            };
+            // 日期精度按任务带入（无则清空，避免跨任务残留）
+            setAutofillDateFieldPrecision(msg.dateFieldPrecision ?? null);
+            const preserveMarks = msg.preserveMarks === true;
+            resetAutofillCascadeState();
+            if (progressive && toApply.length > 0) {
+              if (!preserveMarks) {
+                clearFillMarks();
+                clearAllFieldHighlights();
+              }
+              const { applied, skipped, fieldResults } =
+                await applyAutofillAssignmentsProgressive(toApply, {
+                  stepDelayMs: delay,
+                  pauseBeforeWriteMs: 260,
+                  pauseAfterWriteMs: 200,
+                  onStep: ({ phase, appliedThis, assignment, outcome }) => {
+                    if (phase === "before") {
+                      setAutofillStepHighlight(assignment);
+                    } else if (!appliedThis && outcome === "error") {
+                      // 仅真正写失败的画红色描边；主动跳过（已有值/无值）属正常行为
+                      markAutofillStepSkipped(assignment);
+                    }
+                  },
+                });
+              finalizeAutofillStepHighlights();
+              highlightBlockedFields(msg.blockedFields ?? []);
+              sendResponse({ ok: true, applied, skipped, fieldResults });
+            } else {
+              if (!preserveMarks) {
+                clearFillMarks();
+                clearAllFieldHighlights();
+              }
+              const { applied, skipped, fieldResults } = await applyAutofillAssignments(toApply);
+              highlightBlockedFields(msg.blockedFields ?? []);
+              sendResponse({ ok: true, applied, skipped, fieldResults });
+            }
+          } catch (e) {
+            sendResponse({
+              ok: false,
+              error: e instanceof Error ? e.message : String(e),
+            });
           }
-        } catch (e) {
-          sendResponse({
-            ok: false,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        }
-      })();
+        })()
+      );
+      // 队列尾指针吞掉异常，保证后续批次仍能执行
+      applyAssignmentsQueue = run.then(
+        () => undefined,
+        () => undefined
+      );
+      void run;
       return true;
     }
 
     return false;
   });
+
+  // 整页刷新/SPA 跳转后恢复此前开启的悬浮窗（按 tab 记忆，手动关闭才清除）
+  restoreFloatPanelIfNeeded();
 }

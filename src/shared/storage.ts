@@ -13,7 +13,7 @@ export type AutofillExpandCtxEntry = {
 type AutofillExpandCtxBag = Record<string, AutofillExpandCtxEntry>;
 
 export async function rememberAutofillExpandContext(
-  resumeId: number,
+  resumeId: number | string,
   meta: Pick<
     PluginAutofillResumeContextVO,
     "updatedAt" | "schemaVersion" | "resumeId"
@@ -114,13 +114,23 @@ export async function setResumeListCache(list: ResumeListItemVO[]): Promise<void
   await chrome.storage.local.set({ [K.resumeListCache]: list });
 }
 
-export async function getSelectedResumeId(): Promise<number | null> {
-  const v = await chrome.storage.local.get(K.selectedResumeId);
-  const id = v[K.selectedResumeId];
-  return typeof id === "number" && !Number.isNaN(id) ? id : null;
+/**
+ * 归一化简历 ID：后端雪花 ID 可能序列化为字符串（也可能历史版本为 number）。
+ * 统一返回字符串，保留完整精度（19 位雪花 ID 转 number 会丢精度）。
+ */
+export function normalizeResumeId(v: unknown): string | null {
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  if (typeof v === "string" && v.trim()) return v.trim();
+  return null;
 }
 
-export async function setSelectedResumeId(id: number | null): Promise<void> {
-  if (id == null) await chrome.storage.local.remove(K.selectedResumeId);
-  else await chrome.storage.local.set({ [K.selectedResumeId]: id });
+export async function getSelectedResumeId(): Promise<string | null> {
+  const v = await chrome.storage.local.get(K.selectedResumeId);
+  return normalizeResumeId(v[K.selectedResumeId]);
+}
+
+export async function setSelectedResumeId(id: string | number | null): Promise<void> {
+  const norm = normalizeResumeId(id);
+  if (norm == null) await chrome.storage.local.remove(K.selectedResumeId);
+  else await chrome.storage.local.set({ [K.selectedResumeId]: norm });
 }

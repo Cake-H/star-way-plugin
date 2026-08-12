@@ -18,14 +18,16 @@ export const API_PATHS = {
   smsLogin: `${SMS}/login`,
   smsLogout: `${SMS}/logout`,
   resumeList: `${RESUME}/list`,
-  resumeDetail: (resumeId: number) => `${RESUME}/${resumeId}`,
-  resumeAutofillContext: (resumeId: number) =>
+  resumeDetail: (resumeId: number | string) => `${RESUME}/${resumeId}`,
+  resumeAutofillContext: (resumeId: number | string) =>
     `${RESUME}/${resumeId}/autofill-context`,
   resumeAutofillPlan: `${RESUME}/autofill-plan`,
   resumeAutofillPlanTasks: `${RESUME}/autofill-plan/tasks`,
   resumeAutofillPlanTask: (taskId: string) =>
     `${RESUME}/autofill-plan/tasks/${encodeURIComponent(taskId)}`,
   resumeAutofillPlanFeedback: `${RESUME}/autofill-plan/feedback`,
+  /** 我的填写反馈统计（days 缺省 30、上限 90；siteHost 可选） */
+  resumeAutofillFeedbackStats: `${RESUME}/autofill-feedback/stats`,
   mappingsList: `${PLUGIN_API_BASE}/mappings`,
   mappingsSave: `${PLUGIN_API_BASE}/mappings/save`,
   aiOptimize: `${PLUGIN_API_BASE}/ai/optimize`,

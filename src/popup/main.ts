@@ -1,13 +1,14 @@
 import "./popup.css";
 import { COSMIC_SCENE_HTML } from "../shared/cosmicScene";
 import {
+  fetchAutofillFeedbackStats,
   getAutofillPlanTask,
   logoutRemote,
   sendSmsCode,
   smsLogin,
 } from "../shared/api";
 import type { PluginAutofillPlanTaskSnapshotVO } from "../shared/pluginTypes";
-import { setAuth } from "../shared/storage";
+import { clearAuth, clearResumeSession, setAuth } from "../shared/storage";
 
 const CN_PHONE = /^1[3-9]\d{9}$/;
 
@@ -15,12 +16,18 @@ const POLL_FIRST_MS = 480;
 const POLL_BASE_MS = 880;
 const POLL_SLOW_MS = 1600;
 const POLL_SLOW_AFTER_MS = 30_000;
-const AUTOFILL_MAX_WAIT_MS = 10 * 60_000;
+/** 本地等待上限（对接说明 §9：建议 3~5 分钟，超时停止轮询提示重试） */
+const AUTOFILL_MAX_WAIT_MS = 5 * 60_000;
+/** 本地看门狗：RUNNING 超过该时长仍未终态时，给用户明确提示（不是干等） */
+const AUTOFILL_WATCHDOG_NOTICE_MS = 120_000;
 
 function mapAutofillPhase(phase: string): string {
   const m: Record<string, string> = {
     RECEIVED: "已接收",
     LOADING_RESUME: "加载简历",
+    TEMPLATE_MATCHING: "模板匹配中",
+    DETERMINISTIC_MATCHING: "快速匹配中",
+    LLM_MATCHING: "AI 匹配中",
     BUILDING_PROMPT: "构建提示词",
     CALLING_MODEL: "调用模型",
     PARSING_MODEL_JSON: "解析模型输出",
@@ -35,6 +42,25 @@ function formatAutofillSnapshotLine(snap: PluginAutofillPlanTaskSnapshotVO): str
   const phaseCn = mapAutofillPhase(snap.phase);
   const msg = (snap.message || "").trim();
   return msg ? `${phaseCn} · ${msg}` : phaseCn;
+}
+
+/**
+ * 常见业务错误码 → 面向用户的指引（对接说明 §4.0）。
+ * 30007 未登录 / 30200 AI 额度不足 / 10001 系统繁忙（如线程池队列满）。
+ */
+function autofillSubmitErrorText(msg: string, code?: number | null): string {
+  if (code === 30007) return "登录已失效，请重新登录后再发起一键填表。";
+  if (code === 30200) return "AI 额度不足，请到智能投递助手充值或兑换额度后重试。";
+  if (code === 10001) return "系统繁忙，请稍候片刻再重试一键填表。";
+  return msg || "提交填表任务失败";
+}
+
+/** 轮询失败的文案：30100 多为任务不存在/已过期/无权访问（30 分钟无进度被清除、换账号等） */
+function autofillPollErrorText(msg: string, code?: number | null): string {
+  if (code === 30007) return "登录已失效，请重新登录后再发起一键填表。";
+  if (code === 30200) return "AI 额度不足，请到智能投递助手充值或兑换额度后重试。";
+  if (code === 30100) return `${msg || "任务不存在、已过期或无权访问"}，请重新发起一键填表。`;
+  return msg || "轮询失败";
 }
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -156,7 +182,7 @@ function render() {
 
       <p class="footer-hint" id="footer-hint">
         ${ICONS.info}
-        <span>在<strong>浏览器侧栏</strong>打开本面板，可与招聘页并排操作；填表进度见下方。字段映射请在扩展选项中维护。</span>
+        <span>本面板为<strong>页面悬浮窗</strong>：点击页面不会关闭，可拖动标题栏移动位置；点右上角 × 或再点一次扩展图标关闭。字段映射请在扩展选项中维护。</span>
       </p>
       <a class="footer-link" id="link-options" href="#" role="button">${ICONS.external}<span>打开扩展选项</span></a>
 
@@ -171,6 +197,8 @@ function render() {
         </div>
         <p class="autofill-progress-phase muted" id="autofill-progress-phase"></p>
         <p class="autofill-progress-status" id="autofill-progress-status"></p>
+        <p class="autofill-progress-notice hidden" id="autofill-progress-notice"></p>
+        <button type="button" class="btn btn-autofill-retry hidden" id="btn-autofill-retry">重新提交填表</button>
       </section>
     </div>
   `)
@@ -185,6 +213,8 @@ function render() {
   const progressWait = app.querySelector<HTMLSpanElement>("#autofill-progress-wait")!;
   const progressPhase = app.querySelector<HTMLParagraphElement>("#autofill-progress-phase")!;
   const progressStatus = app.querySelector<HTMLParagraphElement>("#autofill-progress-status")!;
+  const progressNotice = app.querySelector<HTMLParagraphElement>("#autofill-progress-notice")!;
+  const btnAutofillRetry = app.querySelector<HTMLButtonElement>("#btn-autofill-retry")!;
   const actionHero = app.querySelector("#action-hero")!;
   const actionsLogged = app.querySelector("#actions-logged")!;
   const footerHint = app.querySelector("#footer-hint")!;
@@ -213,6 +243,9 @@ function render() {
     progressPhase.textContent = "";
     progressStatus.textContent = "";
     progressWait.textContent = "";
+    progressNotice.textContent = "";
+    progressNotice.classList.add("hidden");
+    btnAutofillRetry.classList.add("hidden");
   };
 
   const showMsg = (text: string, kind: "err" | "ok" | "info" = "info") => {
@@ -314,6 +347,7 @@ function render() {
             ${ICONS.map}
             <span class="stat-chip-text">字段映射 <strong>${nMap}</strong> 条</span>
           </div>`;
+        void appendAutofillStatsChip(stats as HTMLElement);
         void populateResumePick();
       } else {
         const nMap = s.mappingCount ?? 0;
@@ -341,12 +375,13 @@ function render() {
       const r = await sendBg<{
         ok: boolean;
         list?: {
-          resumeId: number;
+          /** 雪花 ID：后端可能序列化为字符串，全程按字符串处理避免精度丢失 */
+          resumeId: number | string;
           title: string | null;
           isDefault: number | null;
           fullName: string | null;
         }[];
-        selectedResumeId?: number | null;
+        selectedResumeId?: number | string | null;
       }>({ type: "FETCH_RESUME_LIST" });
       if (!r.ok || !r.list) {
         sel.innerHTML = `<option value="">加载失败</option>`;
@@ -367,13 +402,18 @@ function render() {
           return `<option value="${it.resumeId}">${escapeHtml(label)}${def}</option>`;
         })
         .join("");
+      const selected = r.selectedResumeId != null ? String(r.selectedResumeId) : null;
+      // 无存储选择时优先默认简历（与 SW 的 SYNC_RESUME 策略一致），再退列表首条
+      const defaultFirst =
+        r.list.find((x) => x.isDefault === 1) ?? r.list[0] ?? null;
       const pick =
-        r.selectedResumeId != null &&
-        r.list.some((x) => x.resumeId === r.selectedResumeId)
-          ? r.selectedResumeId
-          : r.list[0]?.resumeId;
+        selected != null && r.list.some((x) => String(x.resumeId) === selected)
+          ? selected
+          : defaultFirst != null
+            ? String(defaultFirst.resumeId)
+            : null;
       if (pick != null) {
-        sel.value = String(pick);
+        sel.value = pick;
         await sendBg({ type: "SET_SELECTED_RESUME", resumeId: pick });
       }
     } catch {
@@ -389,10 +429,30 @@ function render() {
       .replace(/"/g, "&quot;");
   }
 
+  /**
+   * 我的填写反馈统计（GET /autofill-feedback/stats，§4.6）：
+   * 在快捷统计区追加「近 30 天一键填入命中率」chip；无数据或旧版后端无此接口时静默不展示。
+   */
+  async function appendAutofillStatsChip(container: HTMLElement) {
+    try {
+      const s = await fetchAutofillFeedbackStats({ days: 30 });
+      container.querySelector(".stat-chip--afstat")?.remove();
+      if (!s || !(s.totalFields > 0)) return;
+      const pct = Math.round((s.fillRate || 0) * 100);
+      const chip = document.createElement("div");
+      chip.className = "stat-chip stat-chip--afstat";
+      chip.innerHTML = `${ICONS.sparkles}<span class="stat-chip-text">近 ${s.days} 天一键填入命中率 <strong>${pct}%</strong></span>`;
+      container.appendChild(chip);
+    } catch {
+      /* 接口不可用（旧版后端/未登录）：不展示 */
+    }
+  }
+
   app.querySelector("#resume-pick")!.addEventListener("change", async () => {
     const sel = app.querySelector<HTMLSelectElement>("#resume-pick")!;
-    const v = Number(sel.value);
-    if (!Number.isFinite(v) || v <= 0) return;
+    const v = sel.value.trim();
+    // 雪花 ID 是字符串，不能 Number()（19 位会丢精度）
+    if (!v) return;
     showMsg("");
     try {
       await sendBg({ type: "SET_SELECTED_RESUME", resumeId: v });
@@ -479,6 +539,15 @@ function render() {
 
   const btnSmartFill = app.querySelector<HTMLButtonElement>("#btn-smart-fill")!;
   const btnSmartFillLabel = btnSmartFill.querySelector("span");
+
+  // 降级/失败状态的重试入口：动作 = 重新提交一次 autofill 任务（等同再点一次主按钮）
+  btnAutofillRetry.addEventListener("click", () => {
+    if (btnSmartFill.disabled) return;
+    btnAutofillRetry.classList.add("hidden");
+    btnSmartFill.click();
+  });
+  const showAutofillRetry = () => btnAutofillRetry.classList.remove("hidden");
+
   btnSmartFill.addEventListener("click", async () => {
     showMsg("");
     clearSmartFillPoll();
@@ -509,6 +578,7 @@ function render() {
       progressStatus.textContent = text;
       setProgressPercent(0);
       setAutofillProgressVisible(true);
+      showAutofillRetry();
       restoreBtn();
     };
 
@@ -535,12 +605,25 @@ function render() {
         ok: boolean;
         taskId?: string;
         error?: string;
-        resumeId?: number;
+        /** 业务错误码（30007 未登录 / 30200 额度不足 / 10001 系统繁忙等） */
+        errorCode?: number | null;
+        resumeId?: number | string;
         pageUrl?: string | null;
-      }>({ type: "AUTOFILL_SUBMIT_ASYNC", tabId: tab.id });
+      }>({
+        type: "AUTOFILL_SUBMIT_ASYNC",
+        tabId: tab.id,
+        // 下拉框当前选择作为存储读取为空时的回退（自动选中写存储存在时序窗口）
+        resumeId:
+          app.querySelector<HTMLSelectElement>("#resume-pick")?.value || null,
+      });
       if (myRun !== smartFillRun) return;
-      if (!sub.ok || !sub.taskId) {
-        fail(sub.error ?? "提交填表任务失败", null);
+      if (!sub?.ok || !sub.taskId) {
+        const code = sub?.errorCode ?? null;
+        fail(autofillSubmitErrorText(sub?.error ?? "", code), null);
+        if (code === 30007) {
+          // SW 已清本地登录态，这里刷新面板引导重新登录
+          await refreshState();
+        }
         return;
       }
       activeTaskId = sub.taskId;
@@ -558,6 +641,8 @@ function render() {
       let totalApplied = 0;
       let totalSkipped = 0;
       let partialApplying = false;
+      /** 看门狗提示只弹一次 */
+      let watchdogNotified = false;
 
       const scheduleNext = (delayMs: number, fn: () => void) => {
         clearSmartFillPoll();
@@ -599,6 +684,10 @@ function render() {
               if (fr?.selector) fieldResultMap.set(fr.selector, fr);
             }
           }
+          // 部分结果已落页：让用户看到「填了一大半」而不是干等终态
+          if ((pr.applied ?? 0) > 0) {
+            progressStatus.textContent = `已增量写入 ${totalApplied} 格，云端继续处理剩余字段…`;
+          }
         } catch {
           /* 增量失败不中断轮询，最终 SUCCEEDED 时再全量兜底 */
         } finally {
@@ -607,20 +696,45 @@ function render() {
       };
 
       let snap: import("../shared/pluginTypes").PluginAutofillPlanTaskSnapshotVO;
+      /** 连续传输层失败次数：业务错误（30100/30007…）立即终局，断网/请求超时给重试预算 */
+      let pollTransportFails = 0;
+      const POLL_TRANSPORT_MAX_FAILS = 4;
 
       const pollLoop = async () => {
         if (myRun !== smartFillRun) return;
 
         if (Date.now() - submitAt > AUTOFILL_MAX_WAIT_MS) {
-          fail("等待云端结果超时，请关闭侧栏后重试一键填表。", taskId);
+          fail("等待云端结果超时。已填入的字段会保留，可点击下方按钮重新提交。", taskId);
           return;
         }
 
-        const pr = await getAutofillPlanTask(taskId);
+        let pr: Awaited<ReturnType<typeof getAutofillPlanTask>>;
+        try {
+          pr = await getAutofillPlanTask(taskId);
+          pollTransportFails = 0;
+        } catch {
+          // 传输层错误（断网/请求挂起超时）：退避重试，连续失败才终局
+          pollTransportFails++;
+          if (pollTransportFails >= POLL_TRANSPORT_MAX_FAILS) {
+            fail("网络异常，无法获取填表进度，请检查网络后重试。", taskId);
+            return;
+          }
+          progressStatus.textContent = `网络波动，正在重试获取进度（${pollTransportFails}/${POLL_TRANSPORT_MAX_FAILS}）…`;
+          scheduleNext(POLL_BASE_MS * pollTransportFails, () => {
+            void pollLoop();
+          });
+          return;
+        }
         if (myRun !== smartFillRun) return;
 
         if (!pr.ok) {
-          fail(pr.msg || "轮询失败", taskId);
+          // 任务不存在/已过期/无权访问（30100）等：停止轮询并给出指引
+          fail(autofillPollErrorText(pr.msg, pr.code), taskId);
+          if (pr.code === 30007) {
+            await clearAuth();
+            await clearResumeSession();
+            await refreshState();
+          }
           return;
         }
 
@@ -631,14 +745,23 @@ function render() {
         );
         setProgressPercent(pct);
         progressPhase.textContent = formatAutofillSnapshotLine(snap);
+        // 服务端时钟与本地可能有 skew：等待秒数钳制在本地已等待时长内
         const waited = Math.max(
           0,
-          Math.floor((Date.now() - snap.createdAtEpochMs) / 1000)
+          Math.min(
+            Math.floor((Date.now() - submitAt) / 1000),
+            Math.floor((Date.now() - snap.createdAtEpochMs) / 1000)
+          )
         );
         progressWait.textContent = `已等待 ${waited}s`;
 
         if (snap.status === "SUCCEEDED") {
           clearSmartFillPoll();
+          // 等在途增量写入收尾：否则 filledSelectors 滞后，终态差集会重复写入在途字段
+          while (partialApplying && myRun === smartFillRun) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          if (myRun !== smartFillRun) return;
           const res = snap.result;
           if (!res) {
             fail("任务成功但未返回填表数据，请重试。", taskId);
@@ -652,26 +775,35 @@ function render() {
             showMsg(hint, "info");
             progressStatus.textContent = hint;
             setProgressPercent(100);
+            if (/重试/.test(hint)) showAutofillRetry();
             restoreBtn();
             return;
           }
 
           progressStatus.textContent = "方案已就绪，正在逐格写入页面…";
-          const ar = await sendBg<{
+          let ar: {
             ok: boolean;
             error?: string;
             emptyAssignments?: boolean;
             result?: { ok: boolean; applied?: number; skipped?: number; error?: string };
             fieldResults?: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
-          }>({
-            type: "AUTOFILL_APPLY_ASYNC_RESULT",
-            taskId,
-            result: res,
-          });
+          } | undefined;
+          try {
+            ar = await sendBg<NonNullable<typeof ar>>({
+              type: "AUTOFILL_APPLY_ASYNC_RESULT",
+              taskId,
+              result: res,
+              // §8.3：partial 期间已填成功的字段不重填，终态只补差集
+              filledSelectors: [...filledSelectors],
+            });
+          } catch {
+            fail("写回页面时通信异常，请刷新招聘页后重试一键填表。", taskId);
+            return;
+          }
           if (myRun !== smartFillRun) return;
 
-          if (!ar.ok) {
-            fail(ar.error ?? "写回页面失败", taskId);
+          if (!ar?.ok) {
+            fail(ar?.error ?? "写回页面失败", taskId);
             return;
           }
           if (ar.result && !ar.result.ok) {
@@ -692,12 +824,21 @@ function render() {
             );
             progressStatus.textContent = "已完成（无可写入项）";
             setProgressPercent(100);
+            showAutofillRetry();
             restoreBtn();
             return;
           }
           showMsg(`智能填表完成：已写入 ${a} 个控件，跳过 ${sk} 个。`, "ok");
           progressStatus.textContent = `写入 ${a} 个，跳过 ${sk} 个`;
           setProgressPercent(100);
+          // 降级结果（LLM 未完整参与）的 hint 必须透传给用户；hint 承诺
+          // 「点击重试」时直接给重试按钮，动作 = 重新提交一次 autofill 任务
+          const degradedHint = (res.hint ?? "").trim();
+          if (degradedHint) {
+            progressNotice.textContent = degradedHint;
+            progressNotice.classList.remove("hidden");
+            if (/重试/.test(degradedHint)) showAutofillRetry();
+          }
           restoreBtn();
 
           if (resumeId != null) {
@@ -717,16 +858,47 @@ function render() {
           clearSmartFillPoll();
           releaseCtx(taskId);
           badgeIdle();
+          // 等在途增量写入收尾后，把 partial 期间已写入字段的成败反馈补报（每页一次的语义保留）
+          while (partialApplying && myRun === smartFillRun) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          if (resumeId != null && fieldResultMap.size > 0) {
+            void sendBg({
+              type: "AUTOFILL_SEND_FEEDBACK",
+              resumeId,
+              taskId,
+              pageUrl,
+              siteId,
+              fields: [...fieldResultMap.values()],
+            });
+          }
           const em = snap.errorMessage?.trim() || "云端任务失败";
           showMsg(em, "err");
           progressStatus.textContent = em;
           setProgressPercent(0);
+          showAutofillRetry();
           restoreBtn();
           return;
         }
 
-        if (snap.status === "RUNNING" && snap.partialResult?.assignments?.length) {
+        // 部分结果立即填入：即使最终降级/失败，用户也已拿到确定性部分
+        if (
+          (snap.status === "RUNNING" || snap.status === "PENDING") &&
+          snap.partialResult?.assignments?.length
+        ) {
           void applyPartialResult(snap.partialResult);
+        }
+
+        // 本地看门狗：超过 ~120s 仍未终态，明确提示而不是让界面干等
+        if (
+          !watchdogNotified &&
+          (snap.status === "RUNNING" || snap.status === "PENDING") &&
+          Date.now() - submitAt >= AUTOFILL_WATCHDOG_NOTICE_MS
+        ) {
+          watchdogNotified = true;
+          progressNotice.textContent =
+            "AI 仍在处理，可继续等待或稍后再试；已填入的字段会保留，不会丢失。";
+          progressNotice.classList.remove("hidden");
         }
 
         const elapsed = Date.now() - submitAt;

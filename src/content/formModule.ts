@@ -1,5 +1,6 @@
 import type { PluginPageFormFieldDto } from "../shared/pluginTypes";
 import { querySelectorDeep } from "../shared/shadowSelect";
+import { resolveCanonicalFieldTarget } from "./atsFieldKeys";
 
 /** 与 snapshotExpand SECTION 信号对齐：用题面锚点计数已有行数 */
 export const MODULE_ROW_ANCHOR_LABELS: Record<string, RegExp[]> = {
@@ -107,20 +108,114 @@ function signalForAnchorLabel(label: string): string | null {
   return null;
 }
 
-function moduleBlockRoot(el: Element): Element {
-  return (
-    el.closest(
-      ".resume-module, .resume-section, [class*='ResumeModule'], [class*='experience_edit'], [class*='model_edit'], section, fieldset, [class*='form-section']"
-    ) ??
-    el.closest("div:nth-of-type(n)") ??
-    el.parentElement ??
-    el
-  );
+/** 条目内锚点控件数（学校名称/公司名称/项目名称…）；cache 供一次快照内复用，避免重复深扫 */
+function countAnchorControlsIn(scope: Element, cache?: WeakMap<Element, number>): number {
+  const hit = cache?.get(scope);
+  if (hit != null) return hit;
+  let n = 0;
+  forEachDeepInputInScope(scope, (inp) => {
+    if (!(inp instanceof HTMLElement) || !isRoughlyVisible(inp)) return;
+    const cap = rowCaption(inp);
+    if (cap && signalForAnchorLabel(cap)) n++;
+  });
+  cache?.set(scope, n);
+  return n;
 }
 
-/** 为快照字段写入 clientFieldKey：education.0.school / project.1.title */
+/**
+ * 多条目模块细拆：closest 命中的模块容器常包住全部条目（美团 .model_edit 内含
+ * 项目 1/2/3），若整模块当成一个块，dedupeSnapshotFieldsByLabel 会把各条目同名
+ * 字段（「项目描述」等无 clientFieldKey 字段）合并丢行 —— 块展开了快照却漏块。
+ * 自控件向上找「自身恰好含 1 个锚点、父块含 ≥2 个锚点」的最深层祖先作为条目块；
+ * 找不到（平铺结构/单条目）返回 null，由调用方回退到原容器。
+ */
+function refineToEntryBlock(
+  el: Element,
+  mod: Element,
+  cache?: WeakMap<Element, number>
+): Element | null {
+  if (countAnchorControlsIn(mod, cache) < 2) return null;
+  let cur: Element | null = el.parentElement;
+  while (cur && cur !== mod) {
+    if (countAnchorControlsIn(cur, cache) === 1) {
+      const parent = cur.parentElement;
+      if (parent && mod.contains(parent) && countAnchorControlsIn(parent, cache) >= 2) {
+        return cur;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+/**
+ * 条目级模块块：优先匹配简历模块容器（再细拆到单条目块）；否则向上找第一个含
+ * ≥3 个控件的祖先（同样细拆）。过宽的 section/fieldset 会把整个表单钉成同一块
+ * （模块序号全部归 0），恒真的 div:nth-of-type(n) 等价 closest("div")
+ * （块粒度过细），均不再使用。
+ */
+function moduleBlockRoot(el: Element, cache?: WeakMap<Element, number>): Element {
+  const mod = el.closest(
+    ".resume-module, .resume-section, [class*='ResumeModule'], [class*='experience_edit'], [class*='model_edit']"
+  );
+  let base: Element;
+  if (mod) {
+    base = mod;
+  } else {
+    base = el.parentElement ?? el;
+    let cur: Element | null = el.parentElement;
+    for (let d = 0; d < 8 && cur; d++) {
+      if (cur.querySelectorAll("input, textarea, select").length >= 3) {
+        base = cur;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+  }
+  if (base === el || base === el.parentElement) return base;
+  return refineToEntryBlock(el, base, cache) ?? base;
+}
+
+/**
+ * 模块锚点信号 → 服务端 ResumeFieldAccessor 规范路径（叶名）。
+ * 仅收录对接文档确认的路径；internship/project 等未确认路径的模块留 null，
+ * 不写任何形式的「占位键」——clientFieldKey 是服务端 0.98 置信度直查通道，错键会误填。
+ */
+const CANONICAL_ANCHOR_LEAF: Record<
+  string,
+  { module: "education" | "work" | "project"; leaf: string }
+> = {
+  education: { module: "education", leaf: "schoolName" },
+  work: { module: "work", leaf: "companyName" },
+  project: { module: "project", leaf: "projectName" },
+};
+
+/**
+ * 为快照字段写入规范 clientFieldKey（basic.fullName / education.0.schoolName / work.1.companyName）：
+ * 1. data-form-field-id / 精确题面能确定的基础字段直写；
+ * 2. 模块锚点行（学校名称/公司名称）按块序号写规范路径；
+ * 3. data-form-field-id 指向模块字段的，并入同块锚点序号；孤立单处出现时按序号 0 兜底；
+ * 无法确定语义的字段保持 null，交服务端其他匹配策略。
+ */
 export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): void {
-  type Row = { field: PluginPageFormFieldDto; el: HTMLElement; top: number; left: number };
+  // 一次快照内锚点计数缓存（DOM 不变），避免每个字段重复深扫模块容器
+  const blockCache = new WeakMap<Element, number>();
+  // 1. 基础字段（与模块序号无关）
+  for (const f of fields) {
+    if (f.clientFieldKey?.trim()) continue;
+    const t = resolveCanonicalFieldTarget(f);
+    if (t?.kind === "basic") f.clientFieldKey = t.path;
+  }
+
+  type Row = {
+    field: PluginPageFormFieldDto;
+    el: HTMLElement;
+    top: number;
+    left: number;
+    signal: string;
+    block: Element;
+    idx?: number;
+  };
   const anchorRows: Row[] = [];
 
   for (const f of fields) {
@@ -137,30 +232,35 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
     }
     if (!(el instanceof HTMLElement) || !isRoughlyVisible(el)) continue;
     const r = el.getBoundingClientRect();
-    anchorRows.push({ field: f, el, top: r.top, left: r.left });
+    anchorRows.push({ field: f, el, top: r.top, left: r.left, signal, block: moduleBlockRoot(el, blockCache) });
   }
 
   anchorRows.sort((a, b) => a.top - b.top || a.left - b.left);
 
+  // 2. 锚点行按模块块序号写规范路径（education.0.schoolName / work.1.companyName）。
+  // 序号按视觉顺序的信号计数：块容器可能是整个模块（多条目共用），不能按块去重。
   const indexBySignal = new Map<string, number>();
-  const indexByBlock = new WeakMap<Element, number>();
 
   for (const row of anchorRows) {
-    const label = norm(row.field.labelText || row.field.placeholder || "");
-    const signal = signalForAnchorLabel(label)!;
-    const block = moduleBlockRoot(row.el);
-    let idx = indexByBlock.get(block);
-    if (idx == null) {
-      idx = indexBySignal.get(signal) ?? 0;
-      indexBySignal.set(signal, idx + 1);
-      indexByBlock.set(block, idx);
+    // 实习块的「公司名称」锚点会命中 work 信号：块文本含「实习」时不占 work 序号、
+    // 不写 work.N.companyName（0.98 直查通道会把工作公司误填进实习行）
+    if (row.signal === "work" && /实习|intern/i.test(row.block.textContent || "")) {
+      continue;
     }
-    const slug = label.replace(/名称|类型|时间/g, "").slice(0, 12) || "field";
-    row.field.clientFieldKey = `${signal}.${idx}.${slug}`;
+    const idx = indexBySignal.get(row.signal) ?? 0;
+    indexBySignal.set(row.signal, idx + 1);
+    row.idx = idx;
+    const target = CANONICAL_ANCHOR_LEAF[row.signal];
+    if (target && !row.field.clientFieldKey?.trim()) {
+      row.field.clientFieldKey = `${target.module}.${idx}.${target.leaf}`;
+    }
   }
 
+  // 3. data-form-field-id 指向模块字段（school/company/title…）：并入同块锚点序号
   for (const f of fields) {
-    if (f.clientFieldKey) continue;
+    if (f.clientFieldKey?.trim()) continue;
+    const t = resolveCanonicalFieldTarget(f);
+    if (t?.kind !== "module") continue;
     if (!f.selector?.trim()) continue;
     let el: Element | null = null;
     try {
@@ -169,18 +269,26 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
       continue;
     }
     if (!(el instanceof HTMLElement)) continue;
-    const block = moduleBlockRoot(el);
+    const block = moduleBlockRoot(el, blockCache);
+    // fid 路径同样守实习歧义：实习块里的 company 锚点不得标 work.N.companyName
+    if (t.module === "work" && /实习|intern/i.test(block.textContent || "")) continue;
+    let idx: number | null = null;
     for (const row of anchorRows) {
-      if (moduleBlockRoot(row.el) !== block) continue;
-      if (row.field.clientFieldKey) {
-        const base = row.field.clientFieldKey.replace(/\.[^.]+$/, "");
-        const part = norm(f.labelText || f.compoundSegment || "field")
-          .slice(0, 10)
-          .replace(/\s/g, "_");
-        f.clientFieldKey = `${base}.${part}`;
+      if (row.block !== block) continue;
+      if (CANONICAL_ANCHOR_LEAF[row.signal]?.module === t.module && row.idx != null) {
+        idx = row.idx;
         break;
       }
     }
+    if (idx == null) {
+      // 无锚点上下文：全页仅一处该目标时按序号 0 兜底，多处歧义留 null
+      const sameTarget = fields.filter((o) => {
+        const ot = resolveCanonicalFieldTarget(o);
+        return ot?.kind === "module" && ot.module === t.module && ot.leaf === t.leaf;
+      });
+      if (sameTarget.length === 1) idx = 0;
+    }
+    if (idx != null) f.clientFieldKey = `${t.module}.${idx}.${t.leaf}`;
   }
 }
 
@@ -188,34 +296,51 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
 export function dedupeSnapshotFieldsByLabel(
   fields: PluginPageFormFieldDto[]
 ): PluginPageFormFieldDto[] {
+  // clientFieldKey 为 null 的字段（专业/学历/项目模块等）用条目块做分组维度，
+  // 避免多段经历中同名字段（两段教育的「专业」）被错误合并丢行
+  const blockIds = new Map<Element, number>();
+  const blockCache = new WeakMap<Element, number>();
+  const resolveEl = (f: PluginPageFormFieldDto): HTMLElement | null => {
+    if (!f.selector?.trim()) return null;
+    try {
+      const el = querySelectorDeep(document, f.selector);
+      return el instanceof HTMLElement ? el : null;
+    } catch {
+      return null;
+    }
+  };
+  const blockKeyOf = (f: PluginPageFormFieldDto): string => {
+    if (f.clientFieldKey?.trim() || !f.selector?.trim()) return "";
+    const el = resolveEl(f);
+    if (!el) return "";
+    const block = moduleBlockRoot(el, blockCache);
+    let id = blockIds.get(block);
+    if (id == null) {
+      id = blockIds.size;
+      blockIds.set(block, id);
+    }
+    return `b${id}`;
+  };
+
   const groups = new Map<string, PluginPageFormFieldDto[]>();
   for (const f of fields) {
     const label = norm(f.labelText || f.placeholder || "");
     const key = [
-      f.clientFieldKey || "",
+      f.clientFieldKey || blockKeyOf(f),
       f.compoundSegment || "",
       label,
     ].join("|");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(f);
   }
-  const out: PluginPageFormFieldDto[] = [];
-  for (const group of groups.values()) {
-    if (group.length === 1) {
-      out.push(group[0]!);
-      continue;
-    }
+
+  // 组内择优：可见 + 最靠上
+  const pickBest = (sub: PluginPageFormFieldDto[]): PluginPageFormFieldDto => {
     let best: PluginPageFormFieldDto | null = null;
     let bestScore = -1;
-    for (const f of group) {
-      if (!f.selector?.trim()) continue;
-      let el: Element | null = null;
-      try {
-        el = querySelectorDeep(document, f.selector);
-      } catch {
-        continue;
-      }
-      if (!(el instanceof HTMLElement)) continue;
+    for (const f of sub) {
+      const el = resolveEl(f);
+      if (!el) continue;
       let score = 0;
       if (isRoughlyVisible(el)) score += 100;
       const r = el.getBoundingClientRect();
@@ -225,7 +350,53 @@ export function dedupeSnapshotFieldsByLabel(
         best = f;
       }
     }
-    out.push(best ?? group[0]!);
+    return best ?? sub[0]!;
+  };
+
+  const out: PluginPageFormFieldDto[] = [];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      out.push(group[0]!);
+      continue;
+    }
+    // 按字段行再细分：同一字段的多条 selector（伪下拉壳 + 内层 input 等）落在同一
+    // 行内，合并为一条；跨条目同名字段（平铺结构下条目块细拆失败时的兜底，例如
+    // 项目 1/2/3 各自的「描述」）行不同，各自保留 —— 块展开了快照就不再漏块
+    const FIELD_ROW_SEL =
+      ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr";
+    const byRow = new Map<Element | null, PluginPageFormFieldDto[]>();
+    for (const f of group) {
+      const el = resolveEl(f);
+      const key = (el?.closest(FIELD_ROW_SEL) ?? el) as Element | null;
+      if (!byRow.has(key)) byRow.set(key, []);
+      byRow.get(key)!.push(f);
+    }
+    const winners: Array<{ f: PluginPageFormFieldDto; el: HTMLElement | null }> = [];
+    for (const sub of byRow.values()) {
+      const f = pickBest(sub);
+      winners.push({ f, el: resolveEl(f) });
+    }
+    const visibleWinners = winners.filter((w) => w.el && isRoughlyVisible(w.el));
+    for (const w of winners) {
+      if (w.el && isRoughlyVisible(w.el)) {
+        out.push(w.f);
+        continue;
+      }
+      if (!w.el) {
+        // 元素解析不出（selector 已失效）且组内已有可见赢家：同字段的失效副本，丢弃
+        if (visibleWinners.length > 0) continue;
+        out.push(w.f);
+        continue;
+      }
+      // 隐藏副本：与某可见赢家位置重叠（同一字段的隐藏渲染副本）则丢弃，
+      // 不同位置的隐藏字段（折叠区块等）保留，写回期可见性过滤会兜底
+      const r = w.el.getBoundingClientRect();
+      const overlap = visibleWinners.some((v) => {
+        const vr = v.el!.getBoundingClientRect();
+        return Math.abs(vr.top - r.top) < 12 && Math.abs(vr.left - r.left) < 12;
+      });
+      if (!overlap) out.push(w.f);
+    }
   }
   return out;
 }
@@ -247,27 +418,84 @@ function labelMatchesField(caption: string, labelText: string): boolean {
   return false;
 }
 
-/** selector 失效或命中隐藏副本时，按 label + compound + moduleIndex 找可见控件 */
+/**
+ * 快照时各字段控件的文档绝对坐标注册表。写回期路径选择器在 React 页可能漂移
+ * （命中同页其他字段），同名题面（跨块的「描述」）歧义时按原位置就近归位。
+ * 仅存活于页面会话内：COLLECT_SNAPSHOT 与 APPLY_ASSIGNMENTS 之间 DOM 位置不变。
+ */
+const snapshotFieldPositions = new Map<string, { top: number; left: number }>();
+
+export function clearSnapshotFieldPositions(): void {
+  snapshotFieldPositions.clear();
+}
+
+export function rememberSnapshotFieldPosition(selector: string, el: HTMLElement): void {
+  const key = selector.trim();
+  if (!key || snapshotFieldPositions.has(key)) return;
+  const r = el.getBoundingClientRect();
+  snapshotFieldPositions.set(key, {
+    top: r.top + window.scrollY,
+    left: r.left + window.scrollX,
+  });
+}
+
+/** 通用占位题面：placeholder 为「请输入/请选择」之类时无法用于校验，不算失配 */
+const GENERIC_CAPTION_RE =
+  /^(请输入|请选择|请填写|请搜索|输入|选择|填写|搜索|搜索关键词|关键字|关键词|please(enter|input|select|search)?|enter|input|select|search|keyword)?$/i;
+
+/** selector 命中位置与快照原位置允许的最大偏移（px）；超过视为选择器漂移到别的字段 */
+const SELECTOR_DRIFT_TOLERANCE_PX = 150;
+
+/** selector 失效或命中隐藏副本时，按 label + compound + moduleIndex + 快照原位置找可见控件 */
 export function resolveVisibleFieldElement(
   selector: string | null | undefined,
   labelText: string | null | undefined,
   compoundSegment: string | null | undefined,
   clientFieldKey: string | null | undefined
 ): Element | null {
-  if (selector?.trim()) {
+  const label = norm(labelText || "");
+  const selKey = selector?.trim() || "";
+  const origin = selKey ? snapshotFieldPositions.get(selKey) : undefined;
+
+  const absPos = (el: HTMLElement): { top: number; left: number } => {
+    const r = el.getBoundingClientRect();
+    return { top: r.top + window.scrollY, left: r.left + window.scrollX };
+  };
+  const distToOrigin = (el: HTMLElement): number => {
+    if (!origin) return 0;
+    const p = absPos(el);
+    return Math.abs(p.top - origin.top) + Math.abs(p.left - origin.left);
+  };
+
+  if (selKey) {
     try {
-      const hit = querySelectorDeep(document, selector);
-      if (hit instanceof HTMLElement && isRoughlyVisible(hit)) return hit;
+      const hit = querySelectorDeep(document, selKey);
+      if (hit instanceof HTMLElement && isRoughlyVisible(hit)) {
+        let ok = true;
+        // 题面校验：React 重渲染后路径选择器可能命中同页其他字段
+        // （项目描述的选择器漂到实习描述）。题面具体且明确失配时按未命中处理；
+        // 题面为空或是「请输入」类通用占位时无法判断，放行。
+        if (label) {
+          const cap = rowCaption(hit);
+          const capT = cap.replace(/[*＊:：\s]/g, "").trim();
+          if (capT && !GENERIC_CAPTION_RE.test(capT) && !labelMatchesField(cap, label)) {
+            ok = false;
+          }
+        }
+        // 位置校验：同名题面（各经历块的「描述」）label 校验无法区分，
+        // 命中元素远离快照原位置即视为漂移
+        if (ok && origin && distToOrigin(hit) > SELECTOR_DRIFT_TOLERANCE_PX) ok = false;
+        if (ok) return hit;
+      }
     } catch {
       /* fall through */
     }
   }
 
-  const label = norm(labelText || "");
   if (!label) return null;
   const moduleIndex = parseModuleIndexFromClientKey(clientFieldKey);
 
-  type Cand = { el: HTMLElement; top: number; left: number };
+  type Cand = { el: HTMLElement; top: number; left: number; dist: number };
   const cands: Cand[] = [];
 
   const walk = (scope: Document | ShadowRoot) => {
@@ -283,7 +511,12 @@ export function resolveVisibleFieldElement(
         if (/入学|开始|start/i.test(cap) && !/结束|毕业/.test(cap)) return;
       }
       if (compoundSegment === "dial_code" || compoundSegment === "id_type") {
-        if (!n.closest(".semi-select, .arco-select, [role=combobox]")) return;
+        if (
+          !n.closest(
+            ".semi-select, .arco-select, [role=combobox], .ant-select, .el-select, .mtd-select, .lion-select, .t-select, .n-select, .byted-select, .ud-select"
+          )
+        )
+          return;
       }
       if (compoundSegment === "local_number" || compoundSegment === "id_number") {
         const row = n.closest("[class*='form-item'], [data-form-field-id], tr");
@@ -301,7 +534,7 @@ export function resolveVisibleFieldElement(
         }
       }
       const r = n.getBoundingClientRect();
-      cands.push({ el: n, top: r.top, left: r.left });
+      cands.push({ el: n, top: r.top, left: r.left, dist: distToOrigin(n) });
     });
     scope.querySelectorAll("*").forEach((el) => {
       if (el instanceof HTMLElement && el.shadowRoot) walk(el.shadowRoot);
@@ -310,6 +543,32 @@ export function resolveVisibleFieldElement(
   walk(document);
 
   cands.sort((a, b) => a.top - b.top || a.left - b.left);
+  if (!cands.length) return null;
+
+  // 快照原位置就近归位：跨块同名题面（项目/实习/工作块各自的「描述」）歧义时，
+  // 快照时记录的元素位置是最可靠的身份信息 —— 页面在采集与写回之间位置不变
+  if (origin) {
+    let best = cands[0]!;
+    for (const c of cands) if (c.dist < best.dist) best = c;
+    return best.el;
+  }
+
   if (moduleIndex != null && moduleIndex < cands.length) return cands[moduleIndex]!.el;
-  return cands[0]?.el ?? null;
+  // 共享题面的日期区间（整行「起止时间」）：开始取行内最左、结束取最右，
+  // 避免两个 subAssignment 写进同一个日期框互相覆盖
+  if (
+    (compoundSegment === "date_start" || compoundSegment === "date_end") &&
+    cands.length > 1
+  ) {
+    for (const c of cands) {
+      const row = c.el.closest("[class*='form-item'], [data-form-field-id], tr");
+      if (!row) continue;
+      const inRow = cands.filter((o) => row.contains(o.el));
+      if (inRow.length >= 2) {
+        return (compoundSegment === "date_end" ? inRow[inRow.length - 1] : inRow[0])!.el;
+      }
+    }
+    return (compoundSegment === "date_end" ? cands[cands.length - 1] : cands[0])!.el;
+  }
+  return cands[0]!.el;
 }

@@ -9,16 +9,20 @@ import {
 import { normalizeAutofillModuleCounts } from "../shared/autofillContext";
 import {
   getAuth,
+  clearAuth,
+  clearResumeSession,
   getMappings,
   getResumeCache,
   getResumeListCache,
   getSelectedResumeId,
+  normalizeResumeId,
   rememberAutofillExpandContext,
   saveMappings,
   setResumeCache,
   setResumeListCache,
   setSelectedResumeId,
 } from "../shared/storage";
+import { ApiBusinessError } from "../shared/response";
 import type {
   PluginAutofillFeedbackRequest,
   PluginAutofillPlanResultVO,
@@ -39,21 +43,52 @@ import {
 
 const ACTION_DEFAULT_TITLE = "简历一键填入";
 
-function initSidePanel(): void {
-  const sp = chrome.sidePanel;
-  if (!sp?.setOptions) return;
-  void sp.setOptions({ enabled: true, path: "popup.html" });
-  void sp.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+/** 悬浮窗开启状态按 tab 记入 session storage：页面刷新后 content 据此自动恢复 */
+function floatPanelStorageKey(tabId: number): string {
+  return `sa_floatpanel:${tabId}`;
 }
 
-chrome.runtime.onInstalled.addListener(initSidePanel);
-chrome.runtime.onStartup.addListener(initSidePanel);
-initSidePanel();
+/**
+ * 点击工具栏图标：在当前页切换悬浮窗（manifest 不配 default_popup 才会触发）。
+ * 页面未注入 content（如刚装扩展、页面早已打开）时先注入再切换。
+ */
+chrome.action.onClicked.addListener((tab) => {
+  void (async () => {
+    const tabId = tab.id;
+    if (tabId == null) return;
+    const send = async (): Promise<unknown> => {
+      try {
+        return await chrome.tabs.sendMessage(
+          tabId,
+          { type: "TOGGLE_FLOAT_PANEL" },
+          { frameId: 0 }
+        );
+      } catch {
+        return null;
+      }
+    };
+    const first = await send();
+    if (first != null) return;
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [0] },
+        files: ["content.js"],
+      });
+    } catch {
+      /* 受限页（chrome:// 等）无法注入 */
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 350));
+    await send();
+  })();
+});
 
 type AutofillTaskFrameCtx = {
   tabId: number;
   frameId: number;
   fields: PluginPageFormFieldDto[];
+  /** autofill-context 的日期精度映射（clientFieldKey 模式 → date / year_month） */
+  datePrecision?: Record<string, string> | null;
 };
 
 const autofillTaskFrameById = new Map<string, AutofillTaskFrameCtx>();
@@ -140,16 +175,27 @@ async function peekAutofillTaskCtx(
 }
 
 async function collectAutofillPick(
-  tabId: number
+  tabId: number,
+  fallbackResumeId?: string | number | null
 ): Promise<
   | {
       ok: true;
       picked: { frameId: number; snapshot: PluginPageFormSnapshotDto };
-      rid: number;
+      rid: string;
+      /** autofill-context 的 dateFieldPrecision（采集失败时为 null） */
+      datePrecision: Record<string, string> | null;
     }
   | { ok: false; error: string }
 > {
-  const rid = await getSelectedResumeId();
+  let rid = await getSelectedResumeId();
+  if (rid == null) {
+    // 存储为空时回退到 popup 下拉框的当前选择并持久化（自动选中写存储存在时序窗口）
+    const fb = normalizeResumeId(fallbackResumeId);
+    if (fb) {
+      await setSelectedResumeId(fb);
+      rid = fb;
+    }
+  }
   if (rid == null) {
     return {
       ok: false,
@@ -158,10 +204,12 @@ async function collectAutofillPick(
   }
 
   let moduleCountsRecord: Record<string, number> | undefined;
+  let datePrecision: Record<string, string> | null = null;
   try {
     const vo = await fetchAutofillContext(rid);
     const sm = normalizeAutofillModuleCounts(vo.moduleCounts);
     moduleCountsRecord = Object.fromEntries(sm);
+    datePrecision = vo.dateFieldPrecision ?? null;
     await rememberAutofillExpandContext(rid, vo, sm);
   } catch {
     /** 条数仅以 GET autofill-context 为准，失败时不做「猜条数」展开 */
@@ -170,6 +218,8 @@ async function collectAutofillPick(
 
   const snapOpts = { moduleCounts: moduleCountsRecord };
   let picked = await collectSnapshotFromBestFrame(tabId, snapOpts);
+  // 0 字段快照等同未采到：走注入重试；仍为空则报诊断错误，不提交空任务白扣额度
+  if (picked && !(picked.snapshot.fields?.length > 0)) picked = null;
   if (!picked) {
     const probed = await probeNativeFormFieldCount(tabId);
     if (probed > 0) {
@@ -185,6 +235,7 @@ async function collectAutofillPick(
       picked =
         (await collectOnce(tabId, snapOpts)) ??
         (await collectSnapshotFromBestFrame(tabId, snapOpts));
+      if (picked && !(picked.snapshot.fields?.length > 0)) picked = null;
     }
   }
   if (!picked) {
@@ -194,7 +245,7 @@ async function collectAutofillPick(
       "无法通过扩展脚本采集表单。请 Ctrl+F5 强刷本页，并在 chrome://extensions 中「重新加载」本扩展后再试。";
     if (probed > 0) {
       detail =
-        `页面内约 ${probed} 个原生控件已探测到，但向各 frame 发采集消息失败或无效。请确认已在招聘页（非扩展侧栏）再试。详情：${diag}`;
+        `页面内约 ${probed} 个原生控件已探测到，但向各 frame 发采集消息失败或无效。请确认焦点在招聘页（非扩展悬浮窗）再试。详情：${diag}`;
     } else if (probed === 0) {
       detail =
         "各 frame 未数到原生 input/textarea/select。若在 DevTools 能看到输入框，可能是 closed Shadow、div 模拟输入或未渲染完成。";
@@ -223,7 +274,7 @@ async function collectAutofillPick(
           : "采集页面表单失败。",
     };
   }
-  return { ok: true, picked, rid };
+  return { ok: true, picked, rid, datePrecision };
 }
 
 async function setAutofillBadgeBusy(
@@ -235,7 +286,7 @@ async function setAutofillBadgeBusy(
       await chrome.action.setBadgeBackgroundColor({ color: "#4a5568" });
       await chrome.action.setBadgeText({ text: "\u2026" });
       await chrome.action.setTitle({
-        title: (hint ?? "智能填表进行中：请在扩展侧栏查看进度").slice(0, 220),
+        title: (hint ?? "智能填表进行中：请在页面悬浮窗查看进度").slice(0, 220),
       });
     } else {
       await chrome.action.setBadgeText({ text: "" });
@@ -377,6 +428,10 @@ function mergeSnapshotFieldMetaIntoAssignments(
           if (fs.optionLabelsSample?.length && !s.optionLabelsSample) {
             s.optionLabelsSample = fs.optionLabelsSample;
           }
+          // §7.6：快照已有值的子控件默认跳过（由 content 执行层判定）
+          if (fs.currentValue?.trim() && s.prefilledValue == null) {
+            s.prefilledValue = fs.currentValue;
+          }
         }
         return s;
       });
@@ -392,7 +447,10 @@ function mergeSnapshotFieldMetaIntoAssignments(
     if (f.optionLabelsSample?.length && !next.optionLabelsSample) {
       next.optionLabelsSample = f.optionLabelsSample;
     }
-    if (f.clientFieldKey && !next.clientFieldKey) next.clientFieldKey = f.clientFieldKey;
+    // §7.6：快照已有值的控件默认跳过（LLM 层仍可能对已有值字段下发 assignment）
+    if (f.currentValue?.trim() && next.prefilledValue == null) {
+      next.prefilledValue = f.currentValue;
+    }
     return next;
   });
 }
@@ -401,14 +459,23 @@ type Msg =
   | { type: "SYNC_RESUME" }
   | { type: "GET_STATE" }
   | { type: "FETCH_RESUME_LIST" }
-  | { type: "SET_SELECTED_RESUME"; resumeId: number }
+  | { type: "SET_SELECTED_RESUME"; resumeId: number | string }
   | { type: "SAVE_MAPPINGS"; rules: SiteMappingRule[] }
   | { type: "FILL_TAB"; tabId: number }
-  | { type: "AUTOFILL_SUBMIT_ASYNC"; tabId: number }
+  | { type: "FLOAT_PANEL_GET_STATE" }
+  | { type: "FLOAT_PANEL_SET_STATE"; open: boolean }
+  | {
+      type: "AUTOFILL_SUBMIT_ASYNC";
+      tabId: number;
+      /** popup 下拉框当前选择（存储读取为空时的回退，雪花 ID 字符串原样透传） */
+      resumeId?: number | string | null;
+    }
   | {
       type: "AUTOFILL_APPLY_ASYNC_RESULT";
       taskId: string;
       result: PluginAutofillPlanResultVO;
+      /** partialResult 期间已成功写入的 selector（终态只补填差集，§8.3） */
+      filledSelectors?: string[];
     }
   | { type: "AUTOFILL_RELEASE_TASK_CONTEXT"; taskId: string }
   | { type: "AUTOFILL_BADGE_IDLE" }
@@ -420,7 +487,7 @@ type Msg =
     }
   | {
       type: "AUTOFILL_SEND_FEEDBACK";
-      resumeId: number;
+      resumeId: number | string;
       taskId: string;
       pageUrl?: string | null;
       siteId?: string | null;
@@ -428,9 +495,39 @@ type Msg =
     };
 
 chrome.runtime.onMessage.addListener(
-  (msg: Msg, _sender, sendResponse: (r: unknown) => void) => {
+  (msg: Msg, sender, sendResponse: (r: unknown) => void) => {
     (async () => {
       try {
+        if (msg.type === "FLOAT_PANEL_GET_STATE") {
+          const tabId = sender.tab?.id;
+          if (tabId == null || !chrome.storage.session?.get) {
+            sendResponse({ ok: true, open: false });
+            return;
+          }
+          try {
+            const bag = await chrome.storage.session.get(floatPanelStorageKey(tabId));
+            sendResponse({ ok: true, open: bag[floatPanelStorageKey(tabId)] === true });
+          } catch {
+            sendResponse({ ok: true, open: false });
+          }
+          return;
+        }
+
+        if (msg.type === "FLOAT_PANEL_SET_STATE") {
+          const tabId = sender.tab?.id;
+          if (tabId != null && chrome.storage.session?.set) {
+            try {
+              await chrome.storage.session.set({
+                [floatPanelStorageKey(tabId)]: msg.open === true,
+              });
+            } catch {
+              /* ignore */
+            }
+          }
+          sendResponse({ ok: true });
+          return;
+        }
+
         if (msg.type === "GET_STATE") {
           const [resume, mappings, auth, selId, list] = await Promise.all([
             getResumeCache(),
@@ -480,9 +577,9 @@ chrome.runtime.onMessage.addListener(
             return;
           }
           let rid = await getSelectedResumeId();
-          if (rid == null || !list.some((i) => i.resumeId === rid)) {
+          if (rid == null || !list.some((i) => String(i.resumeId) === rid)) {
             const def = list.find((i) => i.isDefault === 1) ?? list[0];
-            rid = def?.resumeId ?? null;
+            rid = def?.resumeId != null ? String(def.resumeId) : null;
           }
           if (rid == null) {
             sendResponse({ ok: false, error: "无法确定要同步的简历。" });
@@ -553,7 +650,7 @@ chrome.runtime.onMessage.addListener(
 
         if (msg.type === "AUTOFILL_SUBMIT_ASYNC") {
           await setAutofillBadgeBusy(true, "填表任务生成中…");
-          const got = await collectAutofillPick(msg.tabId);
+          const got = await collectAutofillPick(msg.tabId, msg.resumeId);
           if (!got.ok) {
             await setAutofillBadgeBusy(false);
             sendResponse({ ok: false, error: got.error });
@@ -568,6 +665,7 @@ chrome.runtime.onMessage.addListener(
               tabId: msg.tabId,
               frameId: got.picked.frameId,
               fields: got.picked.snapshot.fields as PluginPageFormFieldDto[],
+              datePrecision: got.datePrecision,
             };
             autofillTaskFrameById.set(submit.taskId, frameCtx);
             await persistAutofillTaskCtx(submit.taskId, frameCtx);
@@ -581,16 +679,24 @@ chrome.runtime.onMessage.addListener(
             });
           } catch (e) {
             await setAutofillBadgeBusy(false);
+            const code = e instanceof ApiBusinessError ? e.code : null;
+            if (code === 30007) {
+              // 未登录 / token 失效：清本地登录态，引导重新登录
+              await clearAuth();
+              await clearResumeSession();
+            }
             sendResponse({
               ok: false,
               error: e instanceof Error ? e.message : String(e),
+              errorCode: code,
             });
           }
           return;
         }
 
         if (msg.type === "AUTOFILL_APPLY_ASYNC_RESULT") {
-          const ctx = await consumeAutofillTaskCtx(msg.taskId);
+          // 先 peek：写回失败时上下文保留，用户恢复页面后可重试，不必重新扣额度
+          const ctx = await peekAutofillTaskCtx(msg.taskId);
           if (!ctx) {
             await setAutofillBadgeBusy(false);
             sendResponse({
@@ -602,8 +708,13 @@ chrome.runtime.onMessage.addListener(
           }
           try {
             const result = msg.result;
+            // §8.3：result 是 partial 的超集，只需补填「result 有而 partial 未填成功」的差集
+            const alreadyFilled = new Set(msg.filledSelectors ?? []);
+            const diffAssignments = (result.assignments ?? []).filter(
+              (a) => a.selector && !alreadyFilled.has(a.selector)
+            );
             const assignments = mergeSnapshotFieldMetaIntoAssignments(
-              mergeAssignmentLabels(result.assignments ?? [], ctx.fields),
+              mergeAssignmentLabels(diffAssignments, ctx.fields),
               ctx.fields
             );
             const snapshotFieldLabels = ctx.fields.map(
@@ -616,6 +727,9 @@ chrome.runtime.onMessage.addListener(
               stepDelayMs: 680,
               snapshotFieldLabels,
               blockedFields: result.blockedFields ?? [],
+              // 增量补填：保留 partial 期间已填控件的描边与 fill 标记
+              preserveMarks: alreadyFilled.size > 0,
+              dateFieldPrecision: ctx.datePrecision ?? null,
             })) as {
               ok?: boolean;
               applied?: number;
@@ -632,6 +746,8 @@ chrome.runtime.onMessage.addListener(
               return;
             }
 
+            // 写回成功后才消费任务上下文
+            await consumeAutofillTaskCtx(msg.taskId);
             const applied = r.applied ?? 0;
             const skipped = r.skipped ?? 0;
             const quiet = applied === 0 && skipped === 0;
@@ -683,6 +799,9 @@ chrome.runtime.onMessage.addListener(
               stepDelayMs: 680,
               snapshotFieldLabels,
               blockedFields: result.blockedFields ?? [],
+              // 首个增量批次清零高亮，后续批次保留此前已填控件的描边
+              preserveMarks: alreadyFilled.size > 0,
+              dateFieldPrecision: ctx.datePrecision ?? null,
             })) as {
               ok?: boolean;
               applied?: number;
@@ -690,7 +809,24 @@ chrome.runtime.onMessage.addListener(
               error?: string;
               fieldResults?: PluginFieldFeedbackItem[];
             };
-            const appliedSelectors = newAssignments.map((a) => a.selector);
+            /**
+             * 仅把「实际写入成功」的 assignment 计入已填集合：失败的留在差集里，
+             * 终态 result 到来时会重试。复合行需全部子项成功才算已填。
+             */
+            const filledSet = new Set(
+              (r?.fieldResults ?? [])
+                .filter((fr) => fr?.status === "filled" && fr.selector)
+                .map((fr) => fr.selector as string)
+            );
+            const appliedSelectors = newAssignments
+              .filter((a) => {
+                const subs = a.subAssignments ?? [];
+                if (subs.length) {
+                  return subs.every((s) => s.selector && filledSet.has(s.selector));
+                }
+                return !!a.selector && filledSet.has(a.selector);
+              })
+              .map((a) => a.selector as string);
             sendResponse({
               ok: r?.ok !== false,
               applied: r?.applied ?? 0,
@@ -713,13 +849,20 @@ chrome.runtime.onMessage.addListener(
             siteId: msg.siteId ?? null,
             fields: msg.fields ?? [],
           };
-          void postAutofillFeedback(body);
+          // fire-and-forget 但需 await：SW 在 sendResponse 后随时可被回收，
+          // 不 await 的话请求可能尚未发出就被终止
+          await postAutofillFeedback(body);
           sendResponse({ ok: true });
           return;
         }
 
         sendResponse({ ok: false, error: "unknown_message" });
       } catch (e) {
+        // 任意接口抛出 30007（登录失效）：统一清本地登录态与简历会话
+        if (e instanceof ApiBusinessError && e.code === 30007) {
+          await clearAuth();
+          await clearResumeSession();
+        }
         sendResponse({
           ok: false,
           error: e instanceof Error ? e.message : String(e),

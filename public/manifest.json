@@ -4,11 +4,7 @@
   "version": "0.1.0",
   "description": "云端简历库 + 一键填充招聘页；配合自建后端与 AI 服务使用。",
   "action": {
-    "default_popup": "popup.html",
-    "default_title": "智能投递助手"
-  },
-  "side_panel": {
-    "default_path": "popup.html"
+    "default_title": "智能投递助手（点击开关悬浮窗）"
   },
   "options_ui": {
     "page": "options.html",
@@ -26,7 +22,13 @@
       "all_frames": true
     }
   ],
-  "permissions": ["storage", "activeTab", "scripting", "alarms", "webNavigation", "sidePanel"],
+  "web_accessible_resources": [
+    {
+      "resources": ["popup.html", "assets/*"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ],
+  "permissions": ["storage", "activeTab", "scripting", "alarms", "webNavigation"],
   "host_permissions": [
     "http://*/*",
     "https://*/*",

@@ -7,6 +7,7 @@ import type {
   PluginAutofillPlanTaskSnapshotVO,
   PluginAutofillPlanTaskSubmitVO,
   PluginAutofillFeedbackRequest,
+  PluginAutofillFeedbackStatVO,
   ResumeDetailVO,
   ResumeListItemVO,
 } from "./pluginTypes";
@@ -88,14 +89,14 @@ export async function fetchResumeList(): Promise<ResumeListItemVO[]> {
 }
 
 /** 预览简历详情（只读） */
-export async function fetchResumeDetail(resumeId: number): Promise<ResumeDetailVO> {
+export async function fetchResumeDetail(resumeId: number | string): Promise<ResumeDetailVO> {
   const res = await apiFetch(API_PATHS.resumeDetail(resumeId), { method: "GET" });
   return handleFetchJson<ResumeDetailVO>(res);
 }
 
 /** 一键填表前：云端各模块条数（与简历一致），供扩展展开动态块 */
 export async function fetchAutofillContext(
-  resumeId: number
+  resumeId: number | string
 ): Promise<PluginAutofillResumeContextVO> {
   const res = await apiFetch(API_PATHS.resumeAutofillContext(resumeId), {
     method: "GET",
@@ -140,16 +141,24 @@ export async function postAutofillPlanTask(
   }
 }
 
-/** 轮询异步任务状态；HTTP 200 且 code≠0 时返回 ok:false（勿抛） */
+/** 轮询异步任务状态；HTTP 200 且 code≠0 时返回 ok:false（勿抛）。
+ *  请求级 15s 超时：防止连接挂起导致本地总超时形同虚设；超时抛错由调用方按传输失败重试。 */
 export async function getAutofillPlanTask(
   taskId: string,
   init?: FetchInit
 ): Promise<ReadResponseDtoResult<PluginAutofillPlanTaskSnapshotVO>> {
-  const res = await apiFetch(API_PATHS.resumeAutofillPlanTask(taskId), {
-    method: "GET",
-    ...init,
-  });
-  return readResponseDto<PluginAutofillPlanTaskSnapshotVO>(res);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await apiFetch(API_PATHS.resumeAutofillPlanTask(taskId), {
+      method: "GET",
+      ...init,
+      signal: controller.signal,
+    });
+    return await readResponseDto<PluginAutofillPlanTaskSnapshotVO>(res);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchMappings(): Promise<SiteMappingRule[]> {
@@ -193,4 +202,24 @@ export async function postAutofillFeedback(
   } catch {
     /* fire-and-forget：反馈失败不影响主流程 */
   }
+}
+
+/**
+ * 我的填写反馈统计（GET /autofill-feedback/stats）。
+ * days 缺省/≤0 按 30，上限 90；siteHost 可选精确过滤。
+ */
+export async function fetchAutofillFeedbackStats(params?: {
+  days?: number;
+  siteHost?: string;
+}): Promise<PluginAutofillFeedbackStatVO> {
+  const qs = new URLSearchParams();
+  if (params?.days != null && Number.isFinite(params.days)) {
+    qs.set("days", String(Math.trunc(params.days)));
+  }
+  if (params?.siteHost?.trim()) qs.set("siteHost", params.siteHost.trim());
+  const url = qs.size
+    ? `${API_PATHS.resumeAutofillFeedbackStats}?${qs.toString()}`
+    : API_PATHS.resumeAutofillFeedbackStats;
+  const res = await apiFetch(url, { method: "GET" });
+  return handleFetchJson<PluginAutofillFeedbackStatVO>(res);
 }

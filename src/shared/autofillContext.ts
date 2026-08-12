@@ -92,11 +92,12 @@ export function parseAutofillContextVo(data: unknown): PluginAutofillResumeConte
   if (!data || typeof data !== "object") return {};
   const o = data as Record<string, unknown>;
 
-  let resumeId: number | null = null;
-  if (typeof o.resumeId === "number" && Number.isFinite(o.resumeId)) resumeId = o.resumeId;
-  else if (typeof o.resumeId === "string" && o.resumeId.trim()) {
-    const n = Number(o.resumeId);
-    if (Number.isFinite(n)) resumeId = n;
+  /** 雪花 ID：字符串原样保留（保精度），number 转字符串 */
+  let resumeId: string | number | null = null;
+  if (typeof o.resumeId === "number" && Number.isFinite(o.resumeId)) {
+    resumeId = String(o.resumeId);
+  } else if (typeof o.resumeId === "string" && o.resumeId.trim()) {
+    resumeId = o.resumeId.trim();
   }
 
   let schemaVersion: number | null = null;
@@ -115,10 +116,27 @@ export function parseAutofillContextVo(data: unknown): PluginAutofillResumeConte
       ? (mc as PluginResumeModuleCountsVO)
       : null;
 
+  /**
+   * 日期精度提示：key 为 clientFieldKey 模式（可含 `*` 通配，如 education.*.enrollDate），
+   * value 为 "date"（完整日期）或 "year_month"（仅年月）。供日期控件决定操作方式。
+   */
+  let dateFieldPrecision: Record<string, string> | null = null;
+  const dfp = o.dateFieldPrecision;
+  if (dfp && typeof dfp === "object") {
+    const map: Record<string, string> = {};
+    for (const [k, v] of Object.entries(dfp as Record<string, unknown>)) {
+      if (typeof k === "string" && k.trim() && typeof v === "string" && v.trim()) {
+        map[k.trim()] = v.trim().toLowerCase();
+      }
+    }
+    if (Object.keys(map).length) dateFieldPrecision = map;
+  }
+
   return {
     resumeId,
     schemaVersion,
     updatedAt,
     moduleCounts,
+    dateFieldPrecision,
   };
 }
