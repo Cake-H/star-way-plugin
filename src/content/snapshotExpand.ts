@@ -479,8 +479,23 @@ export async function expandResumeSectionsBeforeSnapshot(
     const wantRaw = counts.get(grp.signal) ?? 0;
     if (wantRaw <= 0) continue;
     const want = Math.min(wantRaw, MAX_EXPAND_ROWS_PER_SIGNAL);
-    const scope = findScopeForSectionGroup(grp);
-    const existing = estimateExistingModuleRows(scope, grp.signal);
+    let scope = findScopeForSectionGroup(grp);
+    let existing = estimateExistingModuleRows(scope, grp.signal);
+    // 标题与条目列表是兄弟结构时（美团 .model_title 在外、条目在 .model_edit 内），
+    // closest 命中的容器不含控件，existing 会估成 0 → 向上放宽到能数出条目的祖先
+    if (existing === 0 && scope) {
+      let cur = scope.parentElement;
+      for (let d = 0; d < 4 && cur; d++) {
+        const est = estimateExistingModuleRows(cur, grp.signal);
+        if (est > 0) {
+          scope = cur;
+          existing = est;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    // 已有条数 ≥ 后端条数：一条都不加（页面默认自带一条的常见形态在此被识别）
     let need = Math.max(0, want - existing);
     need = Math.min(need, totalBudget - spent);
     if (need <= 0) continue;
@@ -501,6 +516,8 @@ export async function expandResumeSectionsBeforeSnapshot(
       spent++;
       // 等新行渲染完成（含最后一次点击），避免快照漏采刚展开的行
       await waitForControlGrowth(beforeControls, done < need ? 600 : 1200);
+      // 点击后复核实际条数：达到目标即停，防止初始估算偏低导致冗余空白块
+      if (scope && estimateExistingModuleRows(scope, grp.signal) >= want) break;
     }
   }
 

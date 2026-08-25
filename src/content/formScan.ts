@@ -461,13 +461,29 @@ function buildPathSelector(el: Element): string {
 
 function isVisible(el: HTMLElement): boolean {
   const st = window.getComputedStyle(el);
-  if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
-    return false;
+  if (st.display === "none" || st.visibility === "hidden") return false;
+  /** 组件库（ud/ant/el）常把原生 radio/checkbox 设为 opacity:0 叠加在自定义样式层下，
+   *  此时元素本身有尺寸、可点击，不能按不可见跳过 */
+  if (el instanceof HTMLInputElement) {
+    const t = (el.type || "").toLowerCase();
+    if (t === "radio" || t === "checkbox") {
+      const r0 = el.getBoundingClientRect();
+      if (r0.width >= 1 && r0.height >= 1) return true;
+      const cw = el.closest(
+        "label, [class*='checkbox'], [class*='Checkbox'], [class*='radio'], [class*='Radio']"
+      ) as HTMLElement | null;
+      if (cw) {
+        const rw = cw.getBoundingClientRect();
+        if (rw.width >= 8 && rw.height >= 8) return true;
+      }
+    }
+  }
+  if (Number(st.opacity) === 0) return false;
   const r = el.getBoundingClientRect();
   if (r.width >= 1 && r.height >= 1) return true;
   /** 字节 / Arco / Semi / Ant 等：真实 input 常为 0×0，可见框在外层 wrapper */
   const wrap = el.closest(
-    ".semi-input-wrapper, .semi-input, .arco-input, .arco-input-inner-wrapper, .ant-input-affix-wrapper, .byted-input, [class*='input-wrapper'], [class*='InputWrapper']"
+    ".semi-input-wrapper, .semi-input, .arco-input, .arco-input-inner-wrapper, .ant-input-affix-wrapper, .byted-input, .ud__input, [class*='input-wrapper'], [class*='InputWrapper'], [class*='input-wrap'], [class*='InputWrap']"
   ) as HTMLElement | null;
   if (wrap) {
     const rw = wrap.getBoundingClientRect();
@@ -478,6 +494,16 @@ function isVisible(el: HTMLElement): boolean {
 
 function shouldSkipInput(el: HTMLInputElement): boolean {
   const t = (el.type || "text").toLowerCase();
+  /** 组件库 select 的搜索/只读输入常为 type=search（字节 ud__select__selector__search__input、
+   *  Semi .semi-select-input 等），且带 role=combobox —— 这正是下拉升级要采集的控件，不能跳过 */
+  if (t === "search") {
+    const inSelectShell =
+      el.getAttribute("role") === "combobox" ||
+      !!el.closest(
+        '[role="combobox"], .semi-select, .arco-select, .ant-select, .el-select, .mtd-select, .lion-select, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="select__selector"], [class*="SelectTrigger"], [class*="select-trigger"]'
+      );
+    return !inSelectShell;
+  }
   const skip = new Set([
     "hidden",
     "button",
@@ -485,7 +511,6 @@ function shouldSkipInput(el: HTMLInputElement): boolean {
     "reset",
     "image",
     "file",
-    "search",
     "range",
     "color",
   ]);
@@ -624,10 +649,21 @@ function inferCompoundSegment(
   return undefined;
 }
 
+/** 级联选择器外壳（Element/Ant/Semi/Arco/Naive/TDesign cascader） */
+const CASCADER_SHELL_SEL =
+  '.el-cascader, .ant-cascader, .semi-cascader, .arco-cascader, .n-cascader, .t-cascader, .mtd-cascader, [class*="cascader"], [class*="Cascader"]';
+
+/** 多选伪下拉外壳（各库 multiple 变体） */
+const MULTI_SELECT_HOST_SEL =
+  '.el-select--multiple, .ant-select-multiple, .semi-select-multiple, .arco-select-multiple, .mtd-select-multiple, .n-base-selection--multiple, [class*="select--multiple"], [class*="select-multiple"], [class*="SelectMultiple"]';
+
 function inferInteractionMode(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
 ): string | undefined {
   if (el instanceof HTMLSelectElement) return undefined;
+  if (el.closest(MULTI_SELECT_HOST_SEL)) return "multi_select";
+  const elSelectHost = el.closest(".el-select");
+  if (elSelectHost?.querySelector(".el-select__tags")) return "multi_select";
   if (el.getAttribute("role") === "combobox") return "combobox_typeahead";
   const aa = (el.getAttribute("aria-autocomplete") || "").toLowerCase();
   if (aa === "list" || aa === "both") return "combobox_typeahead";
@@ -659,7 +695,7 @@ function inferInteractionMode(
  */
 /** 日期选择器外壳（Semi/Arco/Ant/美团/饿了么/京东/TDesign/Naive 等） */
 const DATE_PICKER_SHELL_SEL =
-  '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"]';
+  '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"], [class*="date-range-picker"], [class*="DateRangePicker"], [class*="range-picker"], [class*="RangePicker"]';
 
 /** 输入框是否日期语义（picker 外壳 / type=date|month / 占位符日期样） */
 function isDateLikeInput(inp: HTMLInputElement): boolean {
@@ -766,9 +802,16 @@ function resolveSnapshotInteractionMode(
   }
   if (!(el instanceof HTMLInputElement)) return undefined;
   const t = (el.type || "text").toLowerCase();
-  if (t === "checkbox" || t === "radio" || t === "hidden") return undefined;
+  if (t === "hidden") return undefined;
+  // 单选/多选：成组语义，写回时按选项文案打分点选（见 applyAssignments 点击化路径）
+  if (t === "radio") return "radio_group";
+  if (t === "checkbox") return "checkbox";
+  // 级联选择器优先于普通下拉（el-cascader 外壳同样命中 combobox 探测）
+  if (el.closest(CASCADER_SHELL_SEL)) return "cascader";
 
-  const typeahead = inferInteractionMode(el) === "combobox_typeahead";
+  const inferred = inferInteractionMode(el);
+  if (inferred === "multi_select") return "multi_select";
+  const typeahead = inferred === "combobox_typeahead";
 
   if (compoundSegment === "local_number" || compoundSegment === "id_number")
     return "composite_right_text";
@@ -810,7 +853,9 @@ const OPTION_SAMPLE_SEL =
     ".byted-select-option",
     ".ud-select-option",
     "[class*='select-option']",
+    "[class*='select__option']",
     "[class*='select-item']",
+    "[class*='tree__node']",
   ].join(",");
 
 /**
@@ -829,8 +874,13 @@ const TYPEAHEAD_POPUP_SEL = [
   ".mtd-select-dropdown",
   ".lion-select-dropdown",
   "[class*='select-dropdown']",
+  "[class*='select__dropdown']",
   "[class*='SelectDropdown']",
   "[class*='select-popup']",
+  "[class*='select__popup']",
+  "[class*='treeSelect__overlay']",
+  "[class*='tree-select__overlay']",
+  "[class*='TreeSelectOverlay']",
 ].join(",");
 
 function isElementVisibleDeep(n: Element): boolean {
@@ -840,7 +890,7 @@ function isElementVisibleDeep(n: Element): boolean {
 }
 
 /** 联想/下拉已展开时采集可见候选项（≤40） */
-function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
+function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number, exclude?: Set<Element>): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const push = (t: string) => {
@@ -869,6 +919,23 @@ function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
   walkOpenShadows(document, tryRoot);
   if (out.length === 0 && rid) tryRoot(document);
 
+  // ud(universe-design) 等组件库的 input 不带 aria-controls/aria-expanded，
+  // 只能靠全局弹层兜底；用「弹层紧贴控件」做归属校验，
+  // 防止把页面上其它位置未关闭的弹层选项错配给当前字段。
+  // 注意：ud 关闭弹层时节点不移除、只是尺寸归零（rect 全 0），
+  // 且探测点击可能触发 React 重渲染产生新节点绕过 exclude 集合，
+  // 所以必须同时校验真实尺寸 + 与控件上下相邻 + 水平重叠，三重门槛。
+  const nearControl = (p: Element): boolean => {
+    if (exclude?.has(p)) return false;
+    const a = el.getBoundingClientRect();
+    const b = (p as HTMLElement).getBoundingClientRect();
+    if (b.width < 40 || b.height < 20) return false;
+    const below = Math.abs(b.top - a.bottom) <= 80;
+    const above = Math.abs(a.top - b.bottom) <= 80;
+    const hOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0;
+    return (below || above) && hOverlap;
+  };
+
   if (out.length === 0) {
     const visibleBoxes: Element[] = [];
     walkOpenShadows(document, (r) => {
@@ -879,7 +946,7 @@ function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
       });
     });
     // 仅当全页恰有一个可见 listbox 时才采：多个可见时归属无法确定，防采到上一个下拉的选项
-    if (visibleBoxes.length === 1) {
+    if (visibleBoxes.length === 1 && nearControl(visibleBoxes[0]!)) {
       visibleBoxes[0]!.querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
         const t = n.textContent;
         if (t) push(t);
@@ -896,7 +963,7 @@ function sampleTypeaheadOptionsNearby(el: HTMLElement, max: number): string[] {
     });
     // 嵌套弹层（trigger-popup 包 dropdown）只取最内层；全页恰一个可见弹层才采，防归属错配
     const leaves = popups.filter((p) => !popups.some((o) => o !== p && p.contains(o)));
-    if (leaves.length === 1) {
+    if (leaves.length === 1 && nearControl(leaves[0]!)) {
       leaves[0]!.querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
         const t = n.textContent;
         if (t) push(t);
@@ -1081,21 +1148,37 @@ export async function enrichSnapshotWithDropdownSamples(
 
   const pollSamples = async (
     ctrl: HTMLInputElement,
-    timeoutMs: number
+    timeoutMs: number,
+    exclude?: Set<Element>
   ): Promise<string[]> => {
     const start = Date.now();
     for (;;) {
-      const s = sampleTypeaheadOptionsNearby(ctrl, 40);
+      const s = sampleTypeaheadOptionsNearby(ctrl, 40, exclude);
       if (s.length) return s;
       if (Date.now() - start >= timeoutMs) return [];
       await sleepMs(130);
     }
   };
 
+  // 全页可见下拉弹层（listbox + 已知弹层容器），用于探测前登记残留弹层并尝试排空
+  const collectVisiblePopups = (): Set<Element> => {
+    const found = new Set<Element>();
+    walkOpenShadows(document, (r) => {
+      r.querySelectorAll('[role="listbox"]').forEach((lb) => {
+        const st = window.getComputedStyle(lb as HTMLElement);
+        if (st.display !== "none" && st.visibility !== "hidden") found.add(lb);
+      });
+      r.querySelectorAll(TYPEAHEAD_POPUP_SEL).forEach((p) => {
+        if (isElementVisibleDeep(p)) found.add(p);
+      });
+    });
+    return found;
+  };
+
   for (const f of fields) {
     if (probes >= maxProbes || Date.now() > deadline) break;
     const mode = (f.interactionMode || "").toLowerCase();
-    if (!["combobox_typeahead", "composite_left_select", "single_select"].includes(mode)) continue;
+    if (!["combobox_typeahead", "composite_left_select", "single_select", "multi_select"].includes(mode)) continue;
     if (f.optionLabelsSample?.length) continue;
     if (!f.selector?.trim()) continue;
 
@@ -1126,13 +1209,25 @@ export async function enrichSnapshotWithDropdownSamples(
     probes++;
     const origValue = ctrl.value;
     try {
+      // 探测前登记残留弹层：ud 的 treeSelect 弹层对 Escape/空白点击都不敏感、关不掉，
+      // 采样时直接排除这些残留，防止把上一个字段的选项错配给当前字段
+      for (let i = 0; i < 3 && collectVisiblePopups().size > 0; i++) {
+        dismissOpenOverlays();
+        try {
+          ctrl.blur();
+        } catch {
+          /* ignore */
+        }
+        await sleepMs(140);
+      }
+      const leftovers = collectVisiblePopups();
       await openDropdownForProbe(host, ctrl);
-      let samples = await pollSamples(ctrl, 650);
+      let samples = await pollSamples(ctrl, 650, leftovers);
       if (!samples.length && !ctrl.readOnly && !ctrl.disabled) {
         const kw = probeKeywordForTypeahead(f.labelText, f.placeholder);
         if (kw) {
           setProbeText(ctrl, kw);
-          samples = await pollSamples(ctrl, 900);
+          samples = await pollSamples(ctrl, 900, leftovers);
           setProbeText(ctrl, origValue);
         }
       }
@@ -1167,7 +1262,8 @@ function snapshotFieldDto(
     if (opts.length) optionLabelsSample = opts;
   } else if (
     interactionMode === "combobox_typeahead" ||
-    interactionMode === "composite_left_select"
+    interactionMode === "composite_left_select" ||
+    interactionMode === "multi_select"
   ) {
     const nearby = sampleTypeaheadOptionsNearby(el, 40);
     if (nearby.length) optionLabelsSample = nearby;
@@ -1306,6 +1402,204 @@ function ensureCompoundPairs(fields: PluginPageFormFieldDto[], seen: Set<string>
   }
 }
 
+// ================= 单选/多选组折叠（radiogroup 语义） =================
+
+/** 组容器判定（与写回侧 CHECKABLE_GROUP_CONTAINER_SEL 对齐） */
+const CHECKABLE_ROW_SEL = [
+  '[role="radiogroup"]',
+  '[role="group"]',
+  "fieldset",
+  ".el-radio-group",
+  ".el-checkbox-group",
+  ".ant-radio-group",
+  ".ant-checkbox-group",
+  ".semi-radio-group",
+  ".semi-checkbox-group",
+  ".arco-radio-group",
+  ".arco-checkbox-group",
+  ".el-form-item",
+  ".ant-form-item",
+  ".arco-form-item",
+  ".semi-form-field",
+  ".byted-form-item",
+  ".ud-formily-item",
+  "[data-form-field-id]",
+  "[class*='form-item']",
+  "[class*='FormItem']",
+].join(",");
+
+/** 选项文案：aria-label > 关联 label > 包装元素文本 > 相邻文本 > value */
+function resolveCheckableOptionLabel(el: HTMLInputElement): string {
+  const aria = el.getAttribute("aria-label")?.trim();
+  if (aria && aria.length <= 60) return aria;
+  if (el.id) {
+    try {
+      const root = el.getRootNode();
+      const lab =
+        root instanceof Document || root instanceof ShadowRoot
+          ? root.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+          : null;
+      const t = lab?.textContent?.replace(/\s+/g, " ").trim();
+      if (t && t.length <= 60) return t;
+    } catch { /* ignore */ }
+  }
+  const wrapper =
+    el.closest("label") ??
+    el.closest(
+      ".el-radio, .el-radio-button, .el-checkbox, .el-checkbox-button, .ant-radio-wrapper, .ant-checkbox-wrapper, .semi-radio, .semi-checkbox, .arco-radio, .arco-checkbox, .n-radio, .n-checkbox, .t-radio, .t-checkbox, [class*='radio-item'], [class*='check-item']"
+    );
+  const wt = wrapper?.textContent?.replace(/\s+/g, " ").trim();
+  if (wt && wt.length > 0 && wt.length <= 60) return wt;
+  const next = el.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim();
+  if (next && next.length <= 60) return next;
+  const parent = el.parentElement?.textContent?.replace(/\s+/g, " ").trim();
+  if (parent && parent.length > 0 && parent.length <= 60) return parent;
+  if (el.value && el.value !== "on") return el.value;
+  return "";
+}
+
+/** 组题面：行内 label 文案优先；成员题面与选项文案重合时（各成员的 caption 是自己的选项名）换行 label */
+function resolveCheckableGroupCaption(
+  row: Element | null,
+  firstField: PluginPageFormFieldDto,
+  optionLabels: string[]
+): string | undefined {
+  const labelNode = row?.querySelector(
+    ".el-form-item__label, .ant-form-item-label label, .ant-form-item-label, .arco-form-item-label, .semi-form-field-label, .ud-formily-item-label, .byted-form-item-label, [data-form-field-i18n-name], legend, [class*='form-label'], [class*='FormLabel']"
+  );
+  const cap = labelNode?.textContent?.replace(/\s+/g, " ").replace(/[\s*＊*]+$/, "").trim();
+  if (cap && cap.length <= 60) return cap;
+  const fl = firstField.labelText?.trim();
+  if (fl && !optionLabels.some((o) => o === fl)) return fl;
+  return fl || undefined;
+}
+
+/**
+ * 单选/多选组折叠（参考 a11y 树的 radiogroup 语义）：
+ * 同名 radio 组 / 同容器 checkbox 组在快照里合并为一个字段，
+ * interactionMode = radio_group / checkbox_group，optionLabelsSample = 全部选项文案。
+ * 服务端 LLM 据此按「选项文案」下发值（而不是瞎猜枚举 id），
+ * 插件写回按文案打分点选——这是 radio 此前「永远填不上」的根治。
+ */
+function collapseCheckableGroups(
+  fields: PluginPageFormFieldDto[]
+): PluginPageFormFieldDto[] {
+  type Entry = { f: PluginPageFormFieldDto; el: HTMLInputElement; key: string };
+
+  const rootIds = new WeakMap<Document | ShadowRoot, number>();
+  let rootSeq = 0;
+  const rootIdOf = (el: Element): number => {
+    const r = el.getRootNode();
+    const d = r instanceof ShadowRoot || r instanceof Document ? r : document;
+    let id = rootIds.get(d);
+    if (!id) {
+      id = ++rootSeq;
+      rootIds.set(d, id);
+    }
+    return id;
+  };
+  const rowIds = new WeakMap<Element, number>();
+  let rowSeq = 0;
+  const rowIdOf = (row: Element): number => {
+    let id = rowIds.get(row);
+    if (!id) {
+      id = ++rowSeq;
+      rowIds.set(row, id);
+    }
+    return id;
+  };
+
+  const resolveEl = (f: PluginPageFormFieldDto): HTMLInputElement | null => {
+    try {
+      const node = querySelectorDeep(document, f.selector);
+      return node instanceof HTMLInputElement ? node : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const entries = new Map<PluginPageFormFieldDto, Entry>();
+  const groups = new Map<string, Entry[]>();
+
+  for (const f of fields) {
+    const t = (f.inputType || "").toLowerCase();
+    if (t !== "radio" && t !== "checkbox") continue;
+    const el = resolveEl(f);
+    if (!el) continue;
+    let key: string;
+    if (el.name) {
+      key = `${t}|root${rootIdOf(el)}|name:${el.name}`;
+    } else {
+      const row = el.closest(CHECKABLE_ROW_SEL);
+      if (row) {
+        key = `${t}|root${rootIdOf(el)}|row${rowIdOf(row)}`;
+      } else {
+        key = `${t}|root${rootIdOf(el)}|self:${f.selector}`;
+      }
+    }
+    const e: Entry = { f, el, key };
+    entries.set(f, e);
+    const arr = groups.get(key) ?? [];
+    arr.push(e);
+    groups.set(key, arr);
+  }
+
+  if (!groups.size) return fields;
+
+  const out: PluginPageFormFieldDto[] = [];
+  const emittedKeys = new Set<string>();
+
+  for (const f of fields) {
+    const e = entries.get(f);
+    if (!e) {
+      out.push(f);
+      continue;
+    }
+    const g = groups.get(e.key)!;
+    if (g.length === 1) {
+      // 单成员：单 checkbox 标 checkbox（布尔语义），单 radio 仍给组模式 + 自身文案
+      const label = resolveCheckableOptionLabel(e.el);
+      if (e.el.type === "checkbox") {
+        out.push({
+          ...f,
+          interactionMode: "checkbox",
+          labelText: f.labelText || label || undefined,
+          currentValue: e.el.checked ? "true" : undefined,
+          optionLabelsSample: label ? [label] : undefined,
+        });
+      } else {
+        out.push({
+          ...f,
+          interactionMode: "radio_group",
+          optionLabelsSample: label ? [label] : undefined,
+        });
+      }
+      continue;
+    }
+    if (emittedKeys.has(e.key)) continue;
+    emittedKeys.add(e.key);
+
+    const kind = g[0]!.el.type === "radio" ? "radio" : "checkbox";
+    const labels = g
+      .map((x) => resolveCheckableOptionLabel(x.el))
+      .filter((s) => !!s);
+    const checkedLabels = g
+      .filter((x) => x.el.checked)
+      .map((x) => resolveCheckableOptionLabel(x.el))
+      .filter((s) => !!s);
+    const row = g[0]!.el.closest(CHECKABLE_ROW_SEL);
+    const first = g[0]!.f;
+    out.push({
+      ...first,
+      interactionMode: kind === "radio" ? "radio_group" : "checkbox_group",
+      labelText: resolveCheckableGroupCaption(row, first, labels),
+      currentValue: checkedLabels.length ? checkedLabels.join(", ") : undefined,
+      optionLabelsSample: labels.length ? labels : undefined,
+    });
+  }
+  return out;
+}
+
 /** 采集当前页表单快照，供 POST /resume/autofill-plan */
 export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
   clearSnapshotFieldPositions();
@@ -1353,7 +1647,9 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
 
   assignModuleClientFieldKeys(fields);
   ensureCompoundPairs(fields, seen);
-  const deduped = dedupeSnapshotFieldsByLabel(fields);
+  // 单选/多选组先折叠成 radiogroup 语义字段，再做题面去重（否则同组成员会被当重复题面丢掉）
+  const collapsed = collapseCheckableGroups(fields);
+  const deduped = dedupeSnapshotFieldsByLabel(collapsed);
 
   return {
     pageUrl: location.href,

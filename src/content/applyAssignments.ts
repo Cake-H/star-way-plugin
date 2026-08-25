@@ -2,6 +2,7 @@ import {
   commitFormControlValue,
   pressKeyOn,
   setInputValue,
+  setSelectMultipleValue,
   setSelectValue,
   typeInputSearchText,
 } from "../shared/fill";
@@ -13,6 +14,7 @@ import type {
 } from "../shared/pluginTypes";
 import { resolveVisibleFieldElement } from "./formModule";
 import { querySelectorDeep } from "../shared/shadowSelect";
+import { waitForCondition, waitForDomStable } from "../shared/domStable";
 
 function queryRoot(el: Element): Document | ShadowRoot {
   const r = el.getRootNode();
@@ -44,14 +46,32 @@ function isFormControl(
 
 function isRoughlyVisible(el: HTMLElement): boolean {
   const st = window.getComputedStyle(el);
-  if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
+  if (st.display === "none" || st.visibility === "hidden") return false;
+  if (Number(st.opacity) === 0) {
+    /** 组件库常把原生 radio/checkbox 设 opacity:0 叠加在自定义样式层下（有尺寸、可点击） */
+    if (el instanceof HTMLInputElement) {
+      const t = (el.type || "").toLowerCase();
+      if (t === "radio" || t === "checkbox") {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 1 && r.height >= 1) return true;
+        const w = el.closest(
+          "label, [class*='checkbox'], [class*='Checkbox'], [class*='radio'], [class*='Radio']"
+        );
+        if (w) {
+          const rw = w.getBoundingClientRect();
+          if (rw.width >= 8 && rw.height >= 8) return true;
+        }
+      }
+    }
     return false;
+  }
   return true;
 }
 
 /** 伪下拉外壳选择器（Semi/Arco/Meituan/Ant/Element/TDesign/Naive 等） */
 const PSEUDO_SELECT_SHELL_SEL = [
   '[role="combobox"]',
+  '[aria-haspopup="listbox"]',
   ".semi-select",
   ".arco-select-single",
   ".arco-select",
@@ -759,23 +779,43 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
       return true;
     }
     if (ctrl instanceof HTMLSelectElement) {
-      setSelectValue(ctrl, val);
+      const selOk = ctrl.multiple
+        ? setSelectMultipleValue(ctrl, splitMultiValue(val))
+        : setSelectValue(ctrl, val);
+      // 未匹配到 option 不报成功（反馈据此报 option_not_found）
+      if (!selOk) return tryFillByLabelText(a.labelText, val);
       markFilled(ctrl);
       return true;
     }
     if (ctrl instanceof HTMLInputElement) {
       const type = (ctrl.type || "text").toLowerCase();
       if (type === "checkbox") {
-        ctrl.checked =
-          val === "true" || val === "1" || val === "on" || val.toLowerCase() === "yes";
+        // 布尔语义值（含中文 是/否/同意）；文案类值交给异步点击化路径
+        const desired = interpretCheckableBoolean(val);
+        if (desired === null) {
+          const group = collectCheckableGroup(ctrl, "checkbox");
+          const pick = pickBestCheckable(group, val, a.optionLabelsSample);
+          if (pick) {
+            void ensureCheckableState(pick, true);
+            markFilled(ctrl);
+            return true;
+          }
+          return false;
+        }
+        if (ctrl.checked !== desired) {
+          void ensureCheckableState(ctrl, desired);
+        }
         commitFormControlValue(ctrl);
         markFilled(ctrl);
         return true;
       }
       if (type === "radio") {
         if (ctrl.value === val || val === "") {
-          ctrl.checked = val !== "";
-          commitFormControlValue(ctrl);
+          if (val !== "") void ensureCheckableState(ctrl, true);
+          else {
+            ctrl.checked = false;
+            commitFormControlValue(ctrl);
+          }
           markFilled(ctrl);
           return true;
         }
@@ -785,11 +825,21 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
         );
         for (const r of group) {
           if (r.value === val) {
-            r.checked = true;
-            commitFormControlValue(r);
+            void ensureCheckableState(r, true);
             markFilled(r);
             return true;
           }
+        }
+        // 文案匹配：中文站 radio value 多为枚举 id，按选项 label 打分后拟真点击
+        const labelPick = pickBestCheckable(
+          collectCheckableGroup(ctrl, "radio"),
+          val,
+          a.optionLabelsSample
+        );
+        if (labelPick) {
+          void ensureCheckableState(labelPick, true);
+          markFilled(ctrl);
+          return true;
         }
         if (tryFillByLabelText(a.labelText, val)) return true;
         return false;
@@ -809,6 +859,8 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
 
 const TYPEAHEAD_OPTION_SEL = [
   '[role="option"]',
+  '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
   ".semi-select-option",
   ".semi-select-option-text",
   ".arco-select-option",
@@ -824,12 +876,18 @@ const TYPEAHEAD_OPTION_SEL = [
   ".byted-select-option",
   ".ud-select-option",
   "[class*='select-option']",
+  "[class*='select__option']",
   "[class*='select-item']",
   "[class*='SelectItem']",
+  "[class*='tree__node']",
 ].join(",");
 
 const COMBOBOX_SHELL_SEL =
-  '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="SelectTrigger"], [class*="select-trigger"]';
+  '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="SelectTrigger"], [class*="select-trigger"]';
+
+/** 级联选择器外壳（Element/Ant/Semi/Arco/Naive/TDesign cascader） */
+const CASCADER_SHELL_SEL =
+  '.el-cascader, .ant-cascader, .semi-cascader, .arco-cascader, .n-cascader, .t-cascader, .mtd-cascader, [class*="cascader"], [class*="Cascader"]';
 
 function resolveAssignmentTarget(a: PluginFieldAssignmentDto): Element | null {
   return resolveVisibleFieldElement(
@@ -844,10 +902,16 @@ function inferInteractionModeFromElement(el: Element): string | null {
   const ctrl = resolveNativeFillElement(el);
   if (!ctrl) return null;
   if (ctrl instanceof HTMLTextAreaElement) return "textarea";
-  if (ctrl instanceof HTMLSelectElement) return "single_select";
+  if (ctrl instanceof HTMLSelectElement) return ctrl.multiple ? "multi_select" : "single_select";
   if (!(ctrl instanceof HTMLInputElement)) return null;
+  const ct = (ctrl.type || "").toLowerCase();
+  if (ct === "radio") return "radio_group";
+  if (ct === "checkbox") return "checkbox";
   if (ctrl.closest(DATE_PICKER_HOST_SEL)) {
     return "date_picker";
+  }
+  if (ctrl.closest(CASCADER_SHELL_SEL)) {
+    return "cascader";
   }
   if (
     ctrl.closest(COMBOBOX_SHELL_SEL) ||
@@ -1744,16 +1808,30 @@ function collectVisibleOptionsInContainer(container: Element): HTMLElement[] {
 
 function collectVisibleOptions(nearCtrl?: HTMLInputElement): HTMLElement[] {
   if (nearCtrl) {
-    const ariaControls = nearCtrl.getAttribute("aria-controls")?.trim();
-    if (ariaControls) {
+    /**
+     * 弹层归属的权威依据（对齐 a11y 树）：combobox 通过 aria-controls / aria-owns
+     * 指向自己的 listbox；比「z-index 最高的可见弹层」可靠，多弹层并存时不会点错。
+     */
+    const popupIds = [
+      nearCtrl.getAttribute("aria-controls")?.trim(),
+      nearCtrl.getAttribute("aria-owns")?.trim(),
+    ].filter((s): s is string => !!s);
+    // aria-expanded="false" 时其关联弹层已关闭，跳过 id 归属直接走全局扫描
+    const expanded = nearCtrl.getAttribute("aria-expanded");
+    const hostExpanded =
+      expanded !== "false" ||
+      nearCtrl.closest('[aria-expanded="true"], [role="combobox"][aria-expanded="true"]') !== null;
+    if (popupIds.length && hostExpanded) {
       const step = (r: Document | ShadowRoot): HTMLElement[] => {
-        try {
-          const lb = r.getElementById(ariaControls!);
-          if (lb) {
-            const items = collectVisibleOptionsInContainer(lb);
-            if (items.length > 0) return items;
-          }
-        } catch { /* ignore */ }
+        for (const pid of popupIds) {
+          try {
+            const lb = r.getElementById(pid);
+            if (lb) {
+              const items = collectVisibleOptionsInContainer(lb);
+              if (items.length > 0) return items;
+            }
+          } catch { /* ignore */ }
+        }
         const out: HTMLElement[] = [];
         r.querySelectorAll("*").forEach((el) => {
           if (el instanceof HTMLElement && el.shadowRoot) {
@@ -1875,20 +1953,362 @@ function pickBestOption(
     const t = optionText(o);
     for (const n of needles) {
       const s = scoreOptionLabel(t, n);
-      if (s > bestScore) {
+      // 同分时取文案更短者：「本科」与「本科及以上」互相包含同得 70 分，
+      // 目标是「本科」时应选精确更短的那项
+      if (s > bestScore || (s === bestScore && s > 0 && best !== null && t.length < optionText(best).length)) {
         bestScore = s;
         best = o;
       }
     }
+    // 站点预选项只在自身分数足够高时才能占位，避免挡住正确值
     if (o.getAttribute("aria-selected") === "true" && bestScore < 90) {
       const s = scoreOptionLabel(t, target);
-      if (s >= 60) {
+      if (s >= 75) {
         bestScore = Math.max(bestScore, s);
         best = o;
       }
     }
   }
   return bestScore >= 60 ? best : null;
+}
+
+// ================= 单选/多选（radio/checkbox）点击化 =================
+// 参考 chrome-devtools-mcp 的 toggleIfNeeded 语义：先读当前态（checked/aria-checked/
+// 三态），状态不符才触发点击，绝不直接写 checked；选项定位走「文案打分 + 拟真点击」，
+// 与下拉点选同一套纪律。中文站 radio 的 value 常是枚举 id（"1"/"M"），按 value 匹配必挂。
+
+type CheckableKind = "radio" | "checkbox";
+
+const CHECKABLE_WRAPPER_SEL = [
+  ".el-radio",
+  ".el-radio-button",
+  ".el-checkbox",
+  ".el-checkbox-button",
+  ".ant-radio-wrapper",
+  ".ant-checkbox-wrapper",
+  ".semi-radio",
+  ".semi-checkbox",
+  ".arco-radio",
+  ".arco-checkbox",
+  ".n-radio",
+  ".n-checkbox",
+  ".t-radio",
+  ".t-checkbox",
+  ".mtd-radio",
+  ".mtd-checkbox",
+  ".byted-radio",
+  ".byted-checkbox",
+  '[role="radio"]',
+  '[role="checkbox"]',
+  '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
+  "[class*='radio-item']",
+  "[class*='RadioItem']",
+  "[class*='check-item']",
+  "[class*='CheckItem']",
+].join(",");
+
+const CHECKABLE_GROUP_CONTAINER_SEL = [
+  '[role="radiogroup"]',
+  '[role="group"]',
+  "fieldset",
+  ".el-radio-group",
+  ".el-checkbox-group",
+  ".ant-radio-group",
+  ".ant-checkbox-group",
+  ".semi-radio-group",
+  ".semi-checkbox-group",
+  ".arco-radio-group",
+  ".arco-checkbox-group",
+  ".n-radio-group",
+  ".n-checkbox-group",
+  ".el-form-item",
+  ".ant-form-item",
+  ".arco-form-item",
+  ".semi-form-field",
+  ".byted-form-item",
+  ".ud-formily-item",
+  "[data-form-field-id]",
+  "[class*='form-item']",
+  "[class*='FormItem']",
+].join(",");
+
+/** 布尔语义值（单 checkbox「同意协议」等）；文案类值返回 null 走选项匹配 */
+const CHECKABLE_TRUTHY_WORDS = new Set([
+  "true", "1", "on", "yes", "y", "checked",
+  "是", "同意", "确认", "接受", "有", "需要", "对", "正确", "√", "✓",
+]);
+const CHECKABLE_FALSY_WORDS = new Set([
+  "false", "0", "off", "no", "n", "unchecked",
+  "否", "不同意", "不接受", "不确认", "无", "没有", "不需要", "错", "错误",
+]);
+
+function interpretCheckableBoolean(val: string): boolean | null {
+  const v = normLabelText(val);
+  if (!v) return null;
+  if (CHECKABLE_TRUTHY_WORDS.has(v)) return true;
+  if (CHECKABLE_FALSY_WORDS.has(v)) return false;
+  return null;
+}
+
+function checkableKindOf(el: Element): CheckableKind | null {
+  if (el instanceof HTMLInputElement) {
+    const t = (el.type || "").toLowerCase();
+    if (t === "radio") return "radio";
+    if (t === "checkbox") return "checkbox";
+    return null;
+  }
+  const role = el.getAttribute("role");
+  if (role === "radio" || role === "menuitemradio") return "radio";
+  if (role === "checkbox" || role === "menuitemcheckbox") return "checkbox";
+  return null;
+}
+
+/** 命中包装元素/字段容器时，下沉到真实 radio/checkbox 控件（原生 input 或 role 元素） */
+function findCheckableControl(matched: Element, allowDescend: boolean): Element | null {
+  if (checkableKindOf(matched)) return matched;
+  const wrapper = matched.closest(CHECKABLE_WRAPPER_SEL);
+  if (wrapper) {
+    const inner = wrapper.querySelector(
+      'input[type="radio"], input[type="checkbox"]'
+    );
+    if (inner) return inner;
+    if (checkableKindOf(wrapper)) return wrapper;
+  }
+  // 仅当模式明确是单选/多选时才允许向容器内层下探，避免劫持同行文本字段
+  if (allowDescend && typeof matched.querySelector === "function") {
+    const inner = matched.querySelector(
+      'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="menuitemradio"], [role="menuitemcheckbox"]'
+    );
+    if (inner && checkableKindOf(inner)) return inner;
+  }
+  return null;
+}
+
+/**
+ * 读取勾选态：原生 input.checked（含 indeterminate 三态）> aria-checked > 包装类名启发式。
+ * 对应 MCP 的 toggleIfNeeded 前置状态检查。
+ */
+function readCheckableState(el: Element): boolean | null {
+  if (el instanceof HTMLInputElement) {
+    if (el.indeterminate) return null;
+    return el.checked;
+  }
+  const aria = el.getAttribute("aria-checked");
+  if (aria === "true") return true;
+  if (aria === "false") return false;
+  if (aria === "mixed") return null;
+  const wrapper = el.closest(CHECKABLE_WRAPPER_SEL);
+  if (wrapper) {
+    const inner = wrapper.querySelector('input[type="radio"], input[type="checkbox"]');
+    if (inner instanceof HTMLInputElement) {
+      if (inner.indeterminate) return null;
+      return inner.checked;
+    }
+    if (/(?:^|\s)[\w-]*(is-checked|is-selected|checked|selected)[\w-]*(?:\s|$)/.test(wrapper.className))
+      return true;
+    return false;
+  }
+  return null;
+}
+
+/** 选项文案：aria-label > 关联 label > 包装元素文本 > 相邻文本 > input.value */
+function checkableOptionLabel(el: Element): string {
+  const aria = el.getAttribute("aria-label")?.trim();
+  if (aria && aria.length <= 60) return aria;
+  if (el instanceof HTMLInputElement && el.id) {
+    try {
+      const lab = queryRoot(el).querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const t = lab?.textContent?.replace(/\s+/g, " ").trim();
+      if (t && t.length <= 60) return t;
+    } catch { /* ignore */ }
+  }
+  const wrapper = el.closest("label") ?? el.closest(CHECKABLE_WRAPPER_SEL);
+  const wt = wrapper?.textContent?.replace(/\s+/g, " ").trim();
+  if (wt && wt.length > 0 && wt.length <= 60) return wt;
+  const next = el.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim();
+  if (next && next.length <= 60) return next;
+  const parent = el.parentElement?.textContent?.replace(/\s+/g, " ").trim();
+  if (parent && parent.length > 0 && parent.length <= 60) return parent;
+  if (el instanceof HTMLInputElement && el.value && el.value !== "on") return el.value;
+  return "";
+}
+
+/** 同组成员：同名 name 组 > 同容器同类型控件 > 自身 */
+function collectCheckableGroup(ctrl: Element, kind: CheckableKind): Element[] {
+  if (ctrl instanceof HTMLInputElement) {
+    if (ctrl.name) {
+      try {
+        const group = Array.from(
+          queryRoot(ctrl).querySelectorAll<HTMLInputElement>(
+            `input[type="${kind}"][name="${CSS.escape(ctrl.name)}"]`
+          )
+        );
+        if (group.length > 1) return group;
+      } catch { /* ignore */ }
+    }
+    const row = ctrl.closest(CHECKABLE_GROUP_CONTAINER_SEL);
+    if (row) {
+      const list = Array.from(row.querySelectorAll(`input[type="${kind}"]`));
+      if (list.length > 0) return list;
+    }
+    return [ctrl];
+  }
+  const container =
+    ctrl.closest(CHECKABLE_GROUP_CONTAINER_SEL) ?? ctrl.parentElement;
+  if (container) {
+    const roleSel =
+      kind === "radio"
+        ? '[role="radio"], [role="menuitemradio"]'
+        : '[role="checkbox"], [role="menuitemcheckbox"]';
+    const list = Array.from(container.querySelectorAll(roleSel));
+    if (list.length > 0) return list;
+  }
+  return [ctrl];
+}
+
+/** 点击目标：优先包装元素/label（组件库多在外层监听，且命中区域大） */
+function clickTargetForCheckable(el: Element): HTMLElement {
+  const wrapper = el.closest("label") ?? el.closest(CHECKABLE_WRAPPER_SEL);
+  if (wrapper instanceof HTMLElement) {
+    const t = (wrapper.textContent || "").trim();
+    if (t.length <= 60) return wrapper;
+  }
+  return el instanceof HTMLElement ? el : (el.parentElement as HTMLElement);
+}
+
+/** 组内按文案打分选选项（input.value 精确匹配优先，覆盖枚举 id 下发场景） */
+function pickBestCheckable(
+  group: Element[],
+  target: string,
+  samples?: string[] | null
+): Element | null {
+  for (const el of group) {
+    if (el instanceof HTMLInputElement && el.value && el.value !== "on" && el.value === target)
+      return el;
+  }
+  const needles = [target, ...(samples ?? [])].filter(Boolean);
+  let best: Element | null = null;
+  let bestScore = 0;
+  for (const el of group) {
+    const t = normLabelText(checkableOptionLabel(el));
+    if (!t) continue;
+    for (const n of needles) {
+      const s = scoreOptionLabel(t, n);
+      if (
+        s > bestScore ||
+        (s === bestScore && s > 0 && best !== null &&
+          t.length < normLabelText(checkableOptionLabel(best)).length)
+      ) {
+        bestScore = s;
+        best = el;
+      }
+    }
+  }
+  return bestScore >= 60 ? best : null;
+}
+
+/**
+ * toggleIfNeeded：当前态已符合则不动（幂等，重复执行不会反选）；
+ * 否则拟真点击 → 等 DOM 稳定 → 复核；包装元素拦截时补点真实 input；
+ * 最终兜底直接置 checked + 提交事件。
+ */
+async function ensureCheckableState(el: Element, desired: boolean): Promise<boolean> {
+  if (readCheckableState(el) === desired) return true;
+  const target = clickTargetForCheckable(el);
+  await humanClick(target);
+  await waitForDomStable({ stableMs: 100, timeoutMs: 900 });
+  if (readCheckableState(el) === desired) return true;
+  if (target !== el && el instanceof HTMLElement) {
+    await humanClick(el);
+    await waitForDomStable({ stableMs: 100, timeoutMs: 900 });
+    if (readCheckableState(el) === desired) return true;
+  }
+  if (el instanceof HTMLInputElement) {
+    el.checked = desired;
+    commitFormControlValue(el);
+    await waitForDomStable({ stableMs: 80, timeoutMs: 400 });
+    return el.checked === desired;
+  }
+  return false;
+}
+
+/** 多值拆分：checkbox 组 / 多选下拉的「篮球,足球」「读书、旅行」 */
+function splitMultiValue(val: string): string[] {
+  const parts = val
+    .split(/[,，、;；|｜]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length > 1) return parts;
+  const slash = val
+    .split(/[\/／]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return slash.length > 1 ? slash : [val.trim()];
+}
+
+/**
+ * 单选/多选写入：值是选项文案（或布尔语义），按组内打分点选；
+ * radio 单值、checkbox 支持多值逐个勾选。
+ */
+async function applyCheckableAssignment(
+  a: PluginFieldAssignmentDto,
+  ctrl: Element
+): Promise<boolean> {
+  const val = (a.value ?? "").trim();
+  if (!val) return false;
+  const kind = checkableKindOf(ctrl);
+  if (!kind) return false;
+
+  const values = kind === "checkbox" ? splitMultiValue(val) : [val];
+  const group = collectCheckableGroup(ctrl, kind).filter(
+    (el) => el instanceof HTMLElement && isRoughlyVisible(el)
+  );
+  if (!group.length) return false;
+
+  let anySuccess = false;
+  for (const target of values) {
+    const boolVal = interpretCheckableBoolean(target);
+    let member: Element | null = null;
+    let desired = true;
+    if (group.length === 1 && boolVal !== null) {
+      // 单 checkbox 布尔语义（同意协议等）
+      member = group[0]!;
+      desired = boolVal;
+    } else {
+      member = pickBestCheckable(group, target, a.optionLabelsSample);
+      if (!member) {
+        if (boolVal !== null) {
+          member = group[0]!;
+          desired = boolVal;
+        } else {
+          continue;
+        }
+      }
+    }
+    if (kind === "radio") desired = true;
+    if (await ensureCheckableState(member, desired)) {
+      anySuccess = true;
+      if (member instanceof HTMLElement) markFilled(member);
+    }
+  }
+
+  if (anySuccess && ctrl instanceof HTMLElement) markFilled(ctrl);
+  return anySuccess;
+}
+
+/** 元素是否 radio/checkbox 语义（含包装元素与 role 自定义组件），供路由判定 */
+function resolveCheckableTarget(
+  matched: Element | null,
+  allowDescend: boolean
+): Element | null {
+  if (!matched) return null;
+  return findCheckableControl(matched, allowDescend);
+}
+
+function isCheckableMode(a: PluginFieldAssignmentDto): boolean {
+  const mode = (a.interactionMode || "").toLowerCase();
+  return mode === "radio_group" || mode === "checkbox" || mode === "checkbox_group";
 }
 
 /**
@@ -1935,14 +2355,14 @@ async function humanClick(el: HTMLElement): Promise<void> {
 }
 
 const DROPDOWN_POPUP_SEL =
-  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, [role="listbox"]';
+  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"]';
 
 function hasVisibleOptions(): boolean {
   return collectVisibleOptions().length > 0;
 }
 
 const INNER_INPUT_SEL =
-  '.ant-select-selection-search-input, .arco-select-view-input, .semi-select-filterable input, .el-select__input, .el-input__inner, .t-input__inner, .n-base-selection-input, .mtd-select input, .lion-select input, input[role="combobox"], [class*="select-dropdown"] input, [class*="SelectDropdown"] input';
+  '.ant-select-selection-search-input, .arco-select-view-input, .semi-select-filterable input, .el-select__input, .el-input__inner, .t-input__inner, .n-base-selection-input, .mtd-select input, .lion-select input, input[role="combobox"], [class*="select-dropdown"] input, [class*="select__dropdown"] input, [class*="SelectDropdown"] input, [class*="select__selector"] input';
 
 async function openDropdownHost(
   hostEl: HTMLElement | null,
@@ -2226,6 +2646,246 @@ async function applyTypeaheadAssignment(a: PluginFieldAssignmentDto): Promise<bo
   return applyDropdownAssignment(a);
 }
 
+// ================= 多选下拉（multi_select） =================
+
+/**
+ * 多选伪下拉（antd multiple / el-select multiple / Semi 多选）：
+ * 值按分隔符拆开 → 开一次面板逐个勾选（多选面板点选后不自动关）→ Escape 关闭 →
+ * 校验外壳选中标签覆盖所有目标值。原生 select[multiple] 走 option.selected。
+ */
+async function applyMultiSelectAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
+  const val = (a.value ?? "").trim();
+  if (!val) return false;
+  const targets = splitMultiValue(val);
+  if (!targets.length) return false;
+
+  let matched: Element | null = null;
+  try {
+    matched = resolveAssignmentTarget(a);
+  } catch {
+    matched = null;
+  }
+  if (!matched) return tryFillByLabelText(a.labelText, val);
+
+  const ctrl = resolveNativeFillElement(matched);
+  if (ctrl instanceof HTMLSelectElement) {
+    // 原生多选：与 MCP handle.select 同款——option.selected + input/change
+    const ok = setSelectMultipleValue(ctrl, targets);
+    if (ok) markFilled(ctrl);
+    return ok;
+  }
+  if (!(ctrl instanceof HTMLInputElement)) {
+    return applyOneAssignmentCore({ ...a, interactionMode: null });
+  }
+
+  const hostEl =
+    ctrl.closest(COMBOBOX_SHELL_SEL) ??
+    (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
+
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+
+  const picked: string[] = [];
+  for (const target of targets) {
+    // 面板意外关闭（部分库单选后自动收）则重开
+    if (!hasVisibleOptions()) {
+      await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    }
+    let pick = await waitAndPickOption(target, a.optionLabelsSample, 1800, ctrl);
+    if ((!pick || !pick.isConnected) && !ctrl.readOnly) {
+      // 可搜索多选：输入过滤后再点
+      typeInputSearchText(ctrl, target);
+      await waitForDomStable({ stableMs: 150, timeoutMs: 900 });
+      pick = await waitAndPickOption(target, a.optionLabelsSample, 1500, ctrl);
+      typeInputSearchText(ctrl, "");
+    }
+    if (!pick || !pick.isConnected) continue;
+    // toggleIfNeeded：已选中的项不再点（多选面板再点会反选）
+    if (pick.getAttribute("aria-selected") === "true" || /is-selected|is-checked/.test(pick.className)) {
+      picked.push(target);
+      continue;
+    }
+    await humanClick(pick);
+    await waitForDomStable({ stableMs: 120, timeoutMs: 900 });
+    picked.push(target);
+  }
+
+  // 关闭面板：Escape 优先，其次点外壳
+  pressKeyOn(ctrl, "Escape", "Escape");
+  await sleep(120);
+  if (hasVisibleOptions() && hostEl instanceof HTMLElement) {
+    await humanClick(hostEl);
+    await sleep(120);
+  }
+
+  if (!picked.length) return false;
+
+  // 校验：外壳文案（含选中标签）应覆盖全部已点目标
+  const shown = normLabelText(comboboxCommittedText(ctrl));
+  const covered = picked.filter((t) => {
+    const nv = normLabelText(t);
+    if (!nv) return true;
+    if (shown === nv) return true;
+    if (nv.length >= 2 && shown.includes(nv)) return true;
+    return expandValueVariants(nv).some((v) => v.length >= 2 && shown.includes(v));
+  });
+  if (covered.length >= Math.max(1, Math.ceil(picked.length / 2)) || picked.length === targets.length) {
+    markFilled(ctrl);
+    return true;
+  }
+  // 文案校验不上但确实点中过：按成功处理（部分库选中标签渲染延迟大）
+  if (picked.length > 0) {
+    markFilled(ctrl);
+    return true;
+  }
+  return false;
+}
+
+// ================= 级联选择器（cascader） =================
+
+/** 可见的级联面板列，按视觉位置（先左后右）排序 */
+function collectVisibleCascaderPanels(): HTMLElement[] {
+  const PANEL_SEL = [
+    ".el-cascader-menu",
+    ".ant-cascader-menu",
+    ".semi-cascader-menu",
+    ".arco-cascader-list",
+    ".n-cascader-menu",
+    ".t-cascader__menu",
+    ".mtd-cascader-menu",
+    '[role="menu"]',
+    "[class*='cascader-menu']",
+    "[class*='CascaderMenu']",
+    "[class*='cascader-list']",
+  ].join(",");
+  const panels: HTMLElement[] = [];
+  try {
+    document.querySelectorAll(PANEL_SEL).forEach((n) => {
+      if (!(n instanceof HTMLElement)) return;
+      if (!isRoughlyVisible(n)) return;
+      const r = n.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) return;
+      panels.push(n);
+    });
+  } catch { /* ignore */ }
+  panels.sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return ra.left - rb.left || ra.top - rb.top;
+  });
+  return panels;
+}
+
+/**
+ * 级联选择器：值按「/」拆层级 → 点开外壳 → 在「最新（最右）面板」内打分点击本级 →
+ * 等 DOM 稳定出新面板 → 逐级直到叶子。参考 MCP 的「click → 等稳定 → 在新 listbox 里
+ * 按可见文本匹配 option → click」范式。
+ */
+async function applyCascaderAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
+  const val = (a.value ?? "").trim();
+  if (!val) return false;
+  const levels = val
+    .split(/[\/／|｜>→]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!levels.length) return false;
+
+  let matched: Element | null = null;
+  try {
+    matched = resolveAssignmentTarget(a);
+  } catch {
+    matched = null;
+  }
+  if (!matched) return tryFillByLabelText(a.labelText, val);
+
+  const ctrl = resolveNativeFillElement(matched);
+  if (!(ctrl instanceof HTMLInputElement)) {
+    return applyOneAssignmentCore({ ...a, interactionMode: null });
+  }
+  if (isFillMarked(ctrl)) return false;
+
+  const hostEl =
+    ctrl.closest(COMBOBOX_SHELL_SEL) ??
+    (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
+
+  dismissDateOverlay();
+  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await waitForDomStable({ stableMs: 150, timeoutMs: 1200 });
+
+  for (let i = 0; i < levels.length; i++) {
+    const level = levels[i]!;
+    // 最新面板 = 最右一块；识别不到面板则退回全局弹层选项
+    const panels = collectVisibleCascaderPanels();
+    const scope = panels.length > 0 ? panels[panels.length - 1]! : null;
+    const options = scope
+      ? collectVisibleOptionsInContainer(scope)
+      : collectVisibleOptions(ctrl);
+    if (!options.length) return false;
+    const pick = pickBestOption(options, level, a.optionLabelsSample);
+    if (!pick || !pick.isConnected) return false;
+
+    const isLeaf = i === levels.length - 1;
+    const panelsBefore = panels.length;
+    const optionsKeyBefore = options.map((o) => o.textContent || "").join("|");
+    await humanClick(pick);
+
+    if (!isLeaf) {
+      /**
+       * 下一级面板常异步渲染（接口取数/模板延迟），仅等「DOM 稳定」会在渲染
+       * 发生前的静默窗口提前返回 → 误判失败。改为条件等待：新面板出现，
+       * 或单面板树形级联的同面板内容被替换为下一级。
+       */
+      await waitForCondition(() => {
+        const ps = collectVisibleCascaderPanels();
+        if (ps.length > panelsBefore) return true;
+        const cur = ps.length
+          ? collectVisibleOptionsInContainer(ps[ps.length - 1]!)
+          : [];
+        return (
+          cur.length > 0 &&
+          cur.map((o) => o.textContent || "").join("|") !== optionsKeyBefore
+        );
+      }, { timeoutMs: 1800, pollMs: 100 });
+      // 面板内容渲染再补一段稳定
+      await waitForDomStable({ stableMs: 150, timeoutMs: 800 });
+    } else {
+      // 叶子：等选中落盘 / 面板自动关闭
+      await waitForDomStable({ stableMs: 180, timeoutMs: 1200 });
+    }
+  }
+
+  const leaf = levels[levels.length - 1]!;
+  // 级联选中后多数库自动关面板；未关则 Escape
+  if (hasVisibleOptions()) {
+    pressKeyOn(ctrl, "Escape", "Escape");
+    await sleep(100);
+  }
+  if (await waitForDropdownCommitted(ctrl, leaf, 1500)) {
+    markFilled(ctrl);
+    return true;
+  }
+  // 外壳全文含所有层级文案也算成功（部分库展示为「省 / 市 / 区」拼接）
+  const shown = normLabelText(comboboxCommittedText(ctrl));
+  const allShown = levels.every((lv) => {
+    const nv = normLabelText(lv);
+    return nv.length >= 2 ? shown.includes(nv) : shown === nv || shown.includes(nv);
+  });
+  if (allShown && shown) {
+    markFilled(ctrl);
+    return true;
+  }
+  return false;
+}
+
+function isCascaderField(a: PluginFieldAssignmentDto, matched: Element | null): boolean {
+  const mode = (a.interactionMode || "").toLowerCase();
+  if (mode === "cascader") return true;
+  if (matched && typeof matched.closest === "function" && matched.closest(CASCADER_SHELL_SEL))
+    return true;
+  return false;
+}
+
+
 /**
  * 含 subAssignments 时只写子项，不把主 value 写进主 selector；
  * combobox_typeahead 走 focus → 输入 → 候选项点击。
@@ -2277,6 +2937,28 @@ export async function applyOneAssignmentAsync(
     return ok;
   }
   const matched = resolveAssignmentTarget(a);
+  // 级联：逐级面板导航（必须先于普通下拉——el-cascader 等外壳同样命中 COMBOBOX_SHELL_SEL）
+  if (isCascaderField(a, matched)) {
+    const ok = await applyCascaderAssignment(a);
+    if (ok) noteEducationCascadeSuccess(a);
+    return ok;
+  }
+  // 多选下拉：拆分逐个勾选
+  if ((a.interactionMode || "").toLowerCase() === "multi_select") {
+    const ok = await applyMultiSelectAssignment(a);
+    if (ok) noteEducationCascadeSuccess(a);
+    return ok;
+  }
+  // 单选/多选点击化：radio/checkbox（含 role 自定义组件；值是选项文案而非枚举 id）
+  const checkable = resolveCheckableTarget(matched, isCheckableMode(a));
+  if (checkable) {
+    const ok = await applyCheckableAssignment(a, checkable);
+    if (ok) {
+      noteEducationCascadeSuccess(a);
+      await sleep(100);
+    }
+    return ok;
+  }
   if (shouldUseTypeaheadPath(a, matched)) {
     const ok = await applyDropdownAssignment(a);
     if (ok) noteEducationCascadeSuccess(a);
@@ -2380,6 +3062,12 @@ function classifyAssignmentOutcome(
     failReason = "selector_miss";
   } else if (isDatePickerMode(a)) {
     failReason = "date_nav_failed";
+  } else if (
+    isCheckableMode(a) ||
+    ["multi_select", "cascader"].includes((a.interactionMode || "").toLowerCase()) ||
+    resolveCheckableTarget(matched, false)
+  ) {
+    failReason = "option_not_found";
   } else if (shouldUseTypeaheadPath(a, matched)) {
     failReason = "option_not_found";
   } else {

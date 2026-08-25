@@ -278,7 +278,7 @@ function selectAliases(val: string): string[] {
   return [...out];
 }
 
-/** 原生 select：按 value 或可见文案匹配 option 并提交 */
+/** 原生 select：按 value 或可见文案匹配 option 并提交；未匹配时不乱写、返回 false */
 export function setSelectValue(el: HTMLSelectElement, val: string): boolean {
   activateFormControl(el);
   const needle = val.trim();
@@ -304,12 +304,45 @@ export function setSelectValue(el: HTMLSelectElement, val: string): boolean {
       }
     }
   }
-  if (!matched) {
-    el.value = needle;
-    matched = el.value === needle || Array.from(el.options).some((o) => o.selected);
-  }
+  if (!matched) return false;
   commitFormControlValue(el);
-  return matched;
+  return true;
+}
+
+/**
+ * 原生 select[multiple]：与 MCP 的 handle.select 同款——逐个 option 置 selected，
+ * 最后统一 dispatch input/change。values 为选项文案（或 value），返回是否全部命中。
+ */
+export function setSelectMultipleValue(
+  el: HTMLSelectElement,
+  values: string[]
+): boolean {
+  activateFormControl(el);
+  const needles = values.map((v) => v.trim()).filter(Boolean);
+  if (!needles.length) return false;
+
+  let hit = 0;
+  for (const needle of needles) {
+    const aliases = selectAliases(needle);
+    for (const opt of Array.from(el.options)) {
+      const ot = normalizeForMatch(opt.textContent || "");
+      const ov = normalizeForMatch(opt.value);
+      if (
+        opt.value === needle ||
+        (opt.textContent || "").trim() === needle ||
+        aliases.some((a) => a === ov || a === ot || ot.includes(a) || a.includes(ot))
+      ) {
+        if (!opt.selected) {
+          opt.selected = true;
+        }
+        hit++;
+        break;
+      }
+    }
+  }
+  if (hit === 0) return false;
+  commitFormControlValue(el);
+  return hit === needles.length;
 }
 
 function siteKeyFromLocation(): string {

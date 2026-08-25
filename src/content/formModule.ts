@@ -45,14 +45,17 @@ function rowCaption(el: HTMLElement): string {
     ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr"
   );
   const ph = (el.getAttribute("placeholder") || "").trim();
-  if (ph) return norm(ph);
+  // 通用占位符（「请输入/请选择」）不含题面语义：穿透到行 label，
+  // 否则锚点计数（项目名称/学校名称…）会被通用占位符遮蔽成 0
+  const phGeneric = ph && GENERIC_CAPTION_RE.test(ph.replace(/[*＊:：\s]/g, ""));
+  if (ph && !phGeneric) return norm(ph);
   if (row) {
     const label = row.querySelector(
       "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name]"
     );
     if (label?.textContent) return norm(label.textContent);
   }
-  return "";
+  return ph ? norm(ph) : "";
 }
 
 function forEachDeepInputInScope(

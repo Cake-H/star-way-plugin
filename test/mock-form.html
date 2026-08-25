@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>网申控件回归测试场</title>
+<style>
+  body { font-family: sans-serif; padding: 24px; }
+  .form-item { margin-bottom: 28px; }
+  .form-label { font-weight: bold; display: block; margin-bottom: 8px; }
+  label.el-radio { margin-right: 16px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  label.el-checkbox { margin-right: 16px; cursor: pointer; }
+  /* 模拟 el-select 多选 */
+  .fake-select { border: 1px solid #dcdfe6; border-radius: 4px; padding: 6px 10px; width: 280px; cursor: pointer; }
+  .fake-select .tags span { background: #f0f2f5; border-radius: 3px; padding: 1px 6px; margin-right: 4px; font-size: 12px; }
+  .dropdown { border: 1px solid #e4e7ed; border-radius: 4px; width: 280px; margin-top: 4px; box-shadow: 0 2px 12px rgba(0,0,0,.1); }
+  .dropdown [role="option"] { padding: 8px 12px; cursor: pointer; }
+  .dropdown [role="option"]:hover { background: #f5f7fa; }
+  .dropdown [role="option"].is-selected { color: #409eff; font-weight: bold; }
+  /* 模拟级联 */
+  .cascader-panels { display: flex; border: 1px solid #e4e7ed; width: 400px; margin-top: 4px; }
+  .cascader-menu { width: 200px; }
+  .cascader-menu:not(:last-child) { border-right: 1px solid #e4e7ed; }
+  .cascader-menu li { padding: 8px 12px; cursor: pointer; list-style: none; }
+  .cascader-menu li:hover { background: #f5f7fa; }
+  .cascader-menu li.is-selected { color: #409eff; font-weight: bold; }
+  ul { margin: 0; padding: 0; }
+  .hidden { display: none; }
+  .committed { color: green; margin-left: 12px; }
+</style>
+</head>
+<body>
+<h1>网申控件回归测试场</h1>
+
+<!-- 1. 原生 radio 组：value 是枚举 id，文案在 label 上（经典失败案例） -->
+<div class="form-item" id="row-gender">
+  <span class="form-label">性别</span>
+  <label><input type="radio" name="gender" value="1"> 男</label>
+  <label><input type="radio" name="gender" value="2"> 女</label>
+  <label><input type="radio" name="gender" value="3"> 保密</label>
+</div>
+
+<!-- 2. el-radio 风格自定义单选：包装元素监听点击，is-checked 表示状态 -->
+<div class="form-item" id="row-degree">
+  <span class="form-label">学历</span>
+  <label class="el-radio"><input type="radio" name="degree" value="bachelor"><span class="el-radio__label">本科</span></label>
+  <label class="el-radio"><input type="radio" name="degree" value="master"><span class="el-radio__label">硕士</span></label>
+  <label class="el-radio"><input type="radio" name="degree" value="phd"><span class="el-radio__label">博士</span></label>
+</div>
+
+<!-- 3. checkbox 组：多值勾选 -->
+<div class="form-item" id="row-hobby">
+  <span class="form-label">爱好</span>
+  <label class="el-checkbox"><input type="checkbox" name="hobby" value="basketball"><span>篮球</span></label>
+  <label class="el-checkbox"><input type="checkbox" name="hobby" value="football"><span>足球</span></label>
+  <label class="el-checkbox"><input type="checkbox" name="hobby" value="reading"><span>读书</span></label>
+</div>
+
+<!-- 4. 单布尔 checkbox -->
+<div class="form-item" id="row-agree">
+  <label class="el-checkbox"><input type="checkbox" id="agree"><span>我已阅读并同意《用户协议》</span></label>
+</div>
+
+<!-- 5. role=radio 纯 div 自定义单选（无真实 input） -->
+<div class="form-item" id="row-marry">
+  <span class="form-label">婚姻状况</span>
+  <div role="radiogroup" id="marry-group">
+    <span role="radio" aria-checked="false" tabindex="0">未婚</span>
+    <span role="radio" aria-checked="false" tabindex="0">已婚</span>
+  </div>
+</div>
+
+<!-- 6. 多选伪下拉（面板点选后不自动关闭） -->
+<div class="form-item" id="row-skills">
+  <span class="form-label">技能</span>
+  <div class="fake-select" id="skill-select" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="skill-listbox">
+    <span class="tags" id="skill-tags"></span>
+    <span class="ph" id="skill-ph">请选择</span>
+    <input type="text" id="skill-input" style="border:none;outline:none;width:1px;" aria-controls="skill-listbox" aria-expanded="false">
+  </div>
+  <div class="dropdown hidden" id="skill-listbox" role="listbox" aria-multiselectable="true">
+    <div role="option" aria-selected="false">Java</div>
+    <div role="option" aria-selected="false">Python</div>
+    <div role="option" aria-selected="false">前端开发</div>
+    <div role="option" aria-selected="false">数据分析</div>
+  </div>
+</div>
+
+<!-- 7. 级联选择器 -->
+<div class="form-item" id="row-city">
+  <span class="form-label">所在城市</span>
+  <div class="fake-select el-cascader" id="city-cascader">
+    <span id="city-text">请选择</span>
+    <input type="text" id="city-input" readonly style="border:none;outline:none;width:1px;">
+  </div>
+  <div class="cascader-panels hidden" id="city-panels">
+    <ul class="cascader-menu" id="city-lv1">
+      <li>广东省</li><li>浙江省</li>
+    </ul>
+    <ul class="cascader-menu hidden" id="city-lv2"></ul>
+  </div>
+</div>
+
+<script>
+// ---- el-radio/checkbox 风格：点击包装 label 时同步 is-checked 类（模拟组件库行为） ----
+document.querySelectorAll('label.el-radio').forEach(lab => {
+  lab.addEventListener('click', () => {
+    const inp = lab.querySelector('input');
+    inp.checked = true;
+    document.querySelectorAll(`label.el-radio`).forEach(l => {
+      if (l.querySelector('input').name === inp.name) l.classList.remove('is-checked');
+    });
+    lab.classList.add('is-checked');
+  });
+});
+document.querySelectorAll('#row-hobby label.el-checkbox').forEach(lab => {
+  lab.addEventListener('click', (e) => {
+    if (e.target.tagName !== 'INPUT') {
+      const inp = lab.querySelector('input');
+      inp.checked = !inp.checked;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    lab.classList.toggle('is-checked', lab.querySelector('input').checked);
+  });
+});
+
+// ---- role=radio div 组 ----
+document.querySelectorAll('#marry-group [role="radio"]').forEach(el => {
+  el.addEventListener('click', () => {
+    document.querySelectorAll('#marry-group [role="radio"]').forEach(x => x.setAttribute('aria-checked', 'false'));
+    el.setAttribute('aria-checked', 'true');
+  });
+});
+
+// ---- 多选伪下拉 ----
+const skillSelect = document.getElementById('skill-select');
+const skillBox = document.getElementById('skill-listbox');
+skillSelect.addEventListener('click', () => {
+  skillBox.classList.toggle('hidden');
+  const exp = !skillBox.classList.contains('hidden');
+  skillSelect.setAttribute('aria-expanded', String(exp));
+  document.getElementById('skill-input').setAttribute('aria-expanded', String(exp));
+});
+skillBox.querySelectorAll('[role="option"]').forEach(opt => {
+  opt.addEventListener('click', (e) => {
+    e.stopPropagation(); // 多选：点了不关面板
+    const sel = opt.getAttribute('aria-selected') === 'true';
+    opt.setAttribute('aria-selected', String(!sel));
+    opt.classList.toggle('is-selected', !sel);
+    const chosen = [...skillBox.querySelectorAll('[aria-selected="true"]')].map(o => o.textContent);
+    document.getElementById('skill-tags').innerHTML = chosen.map(c => `<span>${c}</span>`).join('');
+    document.getElementById('skill-ph').style.display = chosen.length ? 'none' : '';
+  });
+});
+
+// ---- 级联 ----
+const CITY = { '广东省': ['深圳市', '广州市'], '浙江省': ['杭州市', '宁波市'] };
+const cascader = document.getElementById('city-cascader');
+const panels = document.getElementById('city-panels');
+const lv1 = document.getElementById('city-lv1');
+const lv2 = document.getElementById('city-lv2');
+let lv1Pick = '';
+cascader.addEventListener('click', () => panels.classList.toggle('hidden'));
+lv1.querySelectorAll('li').forEach(li => {
+  li.addEventListener('click', (e) => {
+    e.stopPropagation();
+    lv1.querySelectorAll('li').forEach(x => x.classList.remove('is-selected'));
+    li.classList.add('is-selected');
+    lv1Pick = li.textContent;
+    // 模拟异步渲染下一级面板
+    setTimeout(() => {
+      lv2.innerHTML = CITY[lv1Pick].map(c => `<li>${c}</li>`).join('');
+      lv2.classList.remove('hidden');
+      lv2.querySelectorAll('li').forEach(li2 => {
+        li2.addEventListener('click', (e2) => {
+          e2.stopPropagation();
+          lv2.querySelectorAll('li').forEach(x => x.classList.remove('is-selected'));
+          li2.classList.add('is-selected');
+          document.getElementById('city-text').textContent = lv1Pick + ' / ' + li2.textContent;
+          panels.classList.add('hidden'); // 叶子选中后自动关闭
+        });
+      });
+    }, 300);
+  });
+});
+</script>
+</body>
+</html>

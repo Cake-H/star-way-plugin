@@ -1,0 +1,230 @@
+{
+  "resumeId": 1,
+  "page": {
+    "pageUrl": "https://jobs.bytedance.com/campus/resume/edit",
+    "pageTitle": "编辑简历 - 加入字节跳动",
+    "fields": [
+      {
+        "selector": "input[data-form-field-id=\"name\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "姓名",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "name",
+        "i18nLabel": "姓名",
+        "clientFieldKey": "basic.fullName",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "body > form:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > input:nth-of-type(1)",
+        "tagName": "input",
+        "inputType": "search",
+        "labelText": "手机号码",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "mobile",
+        "i18nLabel": "手机号码",
+        "clientFieldKey": "basic.phone",
+        "compoundSegment": "dial_code",
+        "interactionMode": "combobox_typeahead"
+      },
+      {
+        "selector": "input[data-form-field-id=\"mobile\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "手机号码",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "mobile",
+        "i18nLabel": "手机号码",
+        "clientFieldKey": "basic.phone",
+        "compoundSegment": "local_number",
+        "interactionMode": "composite_right_text"
+      },
+      {
+        "selector": "input[data-form-field-id=\"email\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "邮箱",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "email",
+        "i18nLabel": "邮箱",
+        "clientFieldKey": "basic.email",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "body > form:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(4) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > input:nth-of-type(1)",
+        "tagName": "input",
+        "inputType": "search",
+        "labelText": "个人证件",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "identification",
+        "i18nLabel": "个人证件",
+        "compoundSegment": "id_type",
+        "interactionMode": "combobox_typeahead"
+      },
+      {
+        "selector": "input[data-form-field-id=\"identification\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "个人证件",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "identification",
+        "i18nLabel": "个人证件",
+        "compoundSegment": "id_number",
+        "interactionMode": "composite_right_text"
+      },
+      {
+        "selector": "[data-form-field-id=\"preferred_city_list\"]",
+        "tagName": "input",
+        "inputType": "search",
+        "labelText": "期望工作地点",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "preferred_city_list",
+        "i18nLabel": "期望工作地点",
+        "interactionMode": "combobox_typeahead",
+        "optionLabelsSample": [
+          "北京",
+          "上海",
+          "深圳",
+          "杭州",
+          "广州",
+          "成都",
+          "西安",
+          "珠海",
+          "武汉"
+        ]
+      },
+      {
+        "selector": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(3) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > label:nth-of-type(1) > div:nth-of-type(1) > input:nth-of-type(1)",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "起止时间",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "start_end_time",
+        "i18nLabel": "起止时间",
+        "compoundSegment": "date_start",
+        "interactionMode": "date_picker"
+      },
+      {
+        "selector": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(3) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(3) > div:nth-of-type(1) > label:nth-of-type(1) > div:nth-of-type(1) > input:nth-of-type(1)",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "起止时间",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "start_end_time",
+        "i18nLabel": "起止时间",
+        "compoundSegment": "date_end",
+        "interactionMode": "date_picker"
+      },
+      {
+        "selector": "[data-form-field-id=\"education_type\"]",
+        "tagName": "input",
+        "inputType": "search",
+        "labelText": "学历类型",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "education_type",
+        "i18nLabel": "学历类型",
+        "interactionMode": "combobox_typeahead"
+      },
+      {
+        "selector": "input[data-form-field-id=\"school\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "学校名称",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "school",
+        "i18nLabel": "学校名称",
+        "clientFieldKey": "education.0.schoolName",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "[data-form-field-id=\"degree\"]",
+        "tagName": "input",
+        "inputType": "search",
+        "labelText": "学历",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "degree",
+        "i18nLabel": "学历",
+        "interactionMode": "combobox_typeahead"
+      },
+      {
+        "selector": "input[data-form-field-id=\"7480588161706838290\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "学院",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "7480588161706838290",
+        "i18nLabel": "学院",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "input[data-form-field-id=\"field_of_study\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "专业",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "field_of_study",
+        "i18nLabel": "专业",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "input[data-form-field-id=\"7480588161707165970\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "实验室",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "7480588161707165970",
+        "i18nLabel": "实验室",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "input[data-form-field-id=\"7480588161707493650\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "领域方向",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "7480588161707493650",
+        "i18nLabel": "领域方向",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "input[data-form-field-id=\"7480588161707821330\"]",
+        "tagName": "input",
+        "inputType": "text",
+        "labelText": "导师",
+        "currentValue": "",
+        "visible": true,
+        "dataFormFieldId": "7480588161707821330",
+        "i18nLabel": "导师",
+        "interactionMode": "plain_text"
+      },
+      {
+        "selector": "input.ud__checkbox__input",
+        "tagName": "input",
+        "inputType": "checkbox",
+        "labelText": "没有实习经历",
+        "currentValue": "true",
+        "visible": true,
+        "interactionMode": "checkbox",
+        "optionLabelsSample": [
+          "没有实习经历"
+        ]
+      }
+    ]
+  }
+}

@@ -49,10 +49,12 @@ export type PluginPageFormFieldDto = {
   compoundSegment?: string | null;
   /**
    * 交互形态：plain_text、textarea、single_select、multi_select、combobox_typeahead、
-   * composite_left_select、composite_right_text、date_picker 等
+   * composite_left_select、composite_right_text、date_picker、
+   * radio_group（单选组，value 为选项文案）、checkbox（单复选，布尔语义）、
+   * checkbox_group（多选组，value 为分隔的选项文案）、cascader（级联，value 按 / 分层）
    */
   interactionMode?: string | null;
-  /** 下拉/联想已展开时可见候选项（≤40），未采集则勿捏造 */
+  /** 下拉/联想/单多选组的可见候选项（≤40），未采集则勿捏造 */
   optionLabelsSample?: string[] | null;
 };
 
