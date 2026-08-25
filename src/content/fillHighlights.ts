@@ -185,6 +185,11 @@ function stripRingVisual(el: HTMLElement): void {
   }
 }
 
+/**
+ * 仅需压过同级的普通表单内容（z-index auto/0）让描边完整可见；
+ * 绝不能用天文数字——曾用 2^31-2/2^31-1，结果美团 mtd 月历/下拉弹层
+ * （body 级弹层 z-index 千级）被已填行的描边盖住，用户点不到选项。
+ */
 function safeElevate(el: HTMLElement, zIndex: string): void {
   const pos = window.getComputedStyle(el).position;
   if (pos === "static") {
@@ -205,7 +210,7 @@ function setActiveRing(el: HTMLElement): void {
     "0 0 0 4px rgba(245, 158, 11, 0.55), 0 0 18px rgba(245, 158, 11, 0.4)",
     "important"
   );
-  safeElevate(el, "2147483645");
+  safeElevate(el, "2");
 }
 
 function setDoneRing(el: HTMLElement): void {
@@ -225,7 +230,7 @@ function setDoneRing(el: HTMLElement): void {
     "rgba(254, 243, 199, 0.14)",
     "important"
   );
-  safeElevate(el, "2147483644");
+  safeElevate(el, "1");
 }
 
 function setErrorRing(el: HTMLElement, title?: string): void {
@@ -245,7 +250,7 @@ function setErrorRing(el: HTMLElement, title?: string): void {
     "rgba(254, 226, 226, 0.22)",
     "important"
   );
-  safeElevate(el, "2147483644");
+  safeElevate(el, "1");
   if (title?.trim()) el.title = title.trim();
 }
 
