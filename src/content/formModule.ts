@@ -58,20 +58,31 @@ function isFieldControlVisible(el: HTMLElement): boolean {
   return false;
 }
 
+const ROW_SELECTOR =
+  ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr";
+/** 行内题面候选：含美团 mtd（无原生 label 元素，题面常是 div.label；.mtd-form-item-label 可能为空壳） */
+const ROW_LABEL_SELECTOR =
+  "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name], [class*='form-item-label'], [class*='FormItemLabel'], .label";
+
 function rowCaption(el: HTMLElement): string {
-  const row = el.closest(
-    ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr"
-  );
   const ph = (el.getAttribute("placeholder") || "").trim();
   // 通用占位符（「请输入/请选择」）不含题面语义：穿透到行 label，
   // 否则锚点计数（项目名称/学校名称…）会被通用占位符遮蔽成 0
   const phGeneric = ph && GENERIC_CAPTION_RE.test(ph.replace(/[*＊:：\s]/g, ""));
   if (ph && !phGeneric) return norm(ph);
-  if (row) {
-    const label = row.querySelector(
-      "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name]"
-    );
-    if (label?.textContent) return norm(label.textContent);
+  // 美团 mtd 的陷阱：距控件最近的 [class*=form-item] 是 .mtd-form-item-wrapper，
+  // 题面 label 在它的父级 .mtd-form-item 里 —— 只查最近一个行容器会永远拿不到题面，
+  // 教育经历等全下拉模块的已有条数被估成 0，导致重复点「添加」。逐层向上找，
+  // 取第一个内含非空题面的行容器。
+  let cur: Element | null = el.parentElement;
+  for (let hops = 0; cur && hops < 10; hops++) {
+    if (cur.matches(ROW_SELECTOR)) {
+      for (const l of cur.querySelectorAll(ROW_LABEL_SELECTOR)) {
+        const t = norm(l.textContent || "");
+        if (t) return t;
+      }
+    }
+    cur = cur.parentElement;
   }
   return ph ? norm(ph) : "";
 }
