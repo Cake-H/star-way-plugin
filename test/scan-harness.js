@@ -447,14 +447,72 @@
   }
   var GENERIC_CAPTION_RE = /^(请输入|请选择|请填写|请搜索|输入|选择|填写|搜索|搜索关键词|关键字|关键词|please(enter|input|select|search)?|enter|input|select|search|keyword)?$/i;
 
+  // src/shared/fill.ts
+  function forceCloseMtdSelectPopups() {
+    let open = null;
+    try {
+      open = document.querySelector(".mtd-select-popup-wrapper");
+    } catch {
+      return;
+    }
+    if (!open) return;
+    const target = document.body ?? document.documentElement;
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: 8,
+      clientY: 8,
+      button: 0
+    };
+    try {
+      target.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          ...init,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true
+        })
+      );
+      target.dispatchEvent(new MouseEvent("mousedown", init));
+      target.dispatchEvent(
+        new PointerEvent("pointerup", {
+          ...init,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true
+        })
+      );
+      target.dispatchEvent(new MouseEvent("mouseup", init));
+      target.dispatchEvent(new MouseEvent("click", init));
+    } catch {
+    }
+  }
+
   // src/content/applyAssignments.ts
   function isFormControl(x) {
     return x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement || x instanceof HTMLSelectElement;
   }
   function isRoughlyVisible2(el) {
     const st = window.getComputedStyle(el);
-    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
+    if (st.display === "none" || st.visibility === "hidden") return false;
+    if (Number(st.opacity) === 0) {
+      if (el instanceof HTMLInputElement) {
+        const t = (el.type || "").toLowerCase();
+        if (t === "radio" || t === "checkbox") {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 1 && r.height >= 1) return true;
+          const w = el.closest(
+            "label, [class*='checkbox'], [class*='Checkbox'], [class*='radio'], [class*='Radio']"
+          );
+          if (w) {
+            const rw = w.getBoundingClientRect();
+            if (rw.width >= 8 && rw.height >= 8) return true;
+          }
+        }
+      }
       return false;
+    }
     return true;
   }
   var PSEUDO_SELECT_SHELL_SEL = [
@@ -584,8 +642,10 @@
     ".byted-select-option",
     ".ud-select-option",
     "[class*='select-option']",
+    "[class*='select__option']",
     "[class*='select-item']",
-    "[class*='SelectItem']"
+    "[class*='SelectItem']",
+    "[class*='tree__node']"
   ].join(",");
   var DATE_PANEL_CELL_SEL = [
     ".semi-datepicker-day",
@@ -609,6 +669,9 @@
     ".ant-picker-dropdown",
     ".ant-picker-panel",
     ".mtd-date-picker-dropdown",
+    ".mtd-datepicker-pop-wrapper",
+    ".mtd-datepicker-pop",
+    ".mtd-month-calendar",
     ".el-date-picker",
     ".el-picker-panel",
     ".el-date-editor",
@@ -671,6 +734,7 @@
     ".el-month-table td",
     ".t-date-picker__cell",
     ".n-date-panel-month",
+    ".mtd-month-panel-list-data",
     "[class*='month-cell']"
   ].join(",");
   var DATE_CONFIRM_BTN_SEL = [
@@ -1023,7 +1087,7 @@
       if (!inner) return null;
       return encodeShadowSelector(hostPart, inner);
     }
-    return buildAttributeSelector(el) ?? buildFormilyFieldScopeSelector(el) ?? buildPathSelectorWithOptionalClass(el) ?? buildPathSelector(el);
+    return buildAttributeSelector(el) ?? buildFormilyFieldScopeSelector(el) ?? buildPathSelectorWithOptionalClass(el) ?? buildPathSelector(el) ?? buildPathSelectorUnchecked(el);
   }
   function collectFormControlElements(root) {
     const out = [];
@@ -1052,6 +1116,7 @@
     const cls = pickStableClasses(el);
     if (!cls.length) return null;
     const path = buildPathSelector(el);
+    if (!path) return null;
     const parts = path.split(" > ");
     if (parts.length < 1) return null;
     const last = parts[parts.length - 1];
@@ -1078,12 +1143,12 @@
   function buildPathSelector(el) {
     const segments = [];
     let cur = el;
-    const limit = 14;
+    let anchor = "body";
     let depth = 0;
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < limit) {
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 40) {
       const parent = cur.parentElement;
+      if (!parent) return null;
       const tag = cur.tagName.toLowerCase();
-      if (!parent) break;
       const sameTag = Array.from(parent.children).filter(
         (c) => c.tagName === cur.tagName
       );
@@ -1091,17 +1156,67 @@
       segments.unshift(`${tag}:nth-of-type(${nth})`);
       cur = parent;
       depth++;
+      if (cur !== document.body && cur !== document.documentElement && cur.id) {
+        const idSel = `#${CSS.escape(cur.id)}`;
+        try {
+          if (document.querySelectorAll(idSel).length === 1) {
+            anchor = idSel;
+            break;
+          }
+        } catch {
+        }
+      }
     }
+    if (anchor === "body" && cur !== document.body) return null;
+    if (!segments.length) return null;
+    const sel = `${anchor} > ${segments.join(" > ")}`;
+    try {
+      if (document.querySelector(sel) !== el) return null;
+    } catch {
+      return null;
+    }
+    return sel;
+  }
+  function buildPathSelectorUnchecked(el) {
+    const segments = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 60) {
+      const parent = cur.parentElement;
+      if (!parent) break;
+      const tag = cur.tagName.toLowerCase();
+      const sameTag = Array.from(parent.children).filter(
+        (c) => c.tagName === cur.tagName
+      );
+      segments.unshift(`${tag}:nth-of-type(${sameTag.indexOf(cur) + 1})`);
+      cur = parent;
+      depth++;
+    }
+    if (cur !== document.body || !segments.length) return null;
     return `body > ${segments.join(" > ")}`;
   }
   function isVisible(el) {
     const st = window.getComputedStyle(el);
-    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
-      return false;
+    if (st.display === "none" || st.visibility === "hidden") return false;
+    if (el instanceof HTMLInputElement) {
+      const t = (el.type || "").toLowerCase();
+      if (t === "radio" || t === "checkbox") {
+        const r0 = el.getBoundingClientRect();
+        if (r0.width >= 1 && r0.height >= 1) return true;
+        const cw = el.closest(
+          "label, [class*='checkbox'], [class*='Checkbox'], [class*='radio'], [class*='Radio']"
+        );
+        if (cw) {
+          const rw = cw.getBoundingClientRect();
+          if (rw.width >= 8 && rw.height >= 8) return true;
+        }
+      }
+    }
+    if (Number(st.opacity) === 0) return false;
     const r = el.getBoundingClientRect();
     if (r.width >= 1 && r.height >= 1) return true;
     const wrap = el.closest(
-      ".semi-input-wrapper, .semi-input, .arco-input, .arco-input-inner-wrapper, .ant-input-affix-wrapper, .byted-input, [class*='input-wrapper'], [class*='InputWrapper']"
+      ".semi-input-wrapper, .semi-input, .arco-input, .arco-input-inner-wrapper, .ant-input-affix-wrapper, .byted-input, .ud__input, [class*='input-wrapper'], [class*='InputWrapper'], [class*='input-wrap'], [class*='InputWrap']"
     );
     if (wrap) {
       const rw = wrap.getBoundingClientRect();
@@ -1111,6 +1226,12 @@
   }
   function shouldSkipInput(el) {
     const t = (el.type || "text").toLowerCase();
+    if (t === "search") {
+      const inSelectShell = el.getAttribute("role") === "combobox" || !!el.closest(
+        '[role="combobox"], .semi-select, .arco-select, .ant-select, .el-select, .mtd-select, .lion-select, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="select__selector"], [class*="SelectTrigger"], [class*="select-trigger"]'
+      );
+      return !inSelectShell;
+    }
     const skip = /* @__PURE__ */ new Set([
       "hidden",
       "button",
@@ -1118,7 +1239,6 @@
       "reset",
       "image",
       "file",
-      "search",
       "range",
       "color"
     ]);
@@ -1241,7 +1361,7 @@
       return "combobox_typeahead";
     return void 0;
   }
-  var DATE_PICKER_SHELL_SEL = '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"]';
+  var DATE_PICKER_SHELL_SEL = '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"], [class*="date-range-picker"], [class*="DateRangePicker"], [class*="range-picker"], [class*="RangePicker"]';
   function isDateLikeInput(inp) {
     const t = (inp.type || "text").toLowerCase();
     if (t === "date" || t === "month") return true;
@@ -1318,9 +1438,9 @@
     if (compoundSegment === "dial_code" || compoundSegment === "id_type" || compoundSegment === "compound_select" || compoundSegment === "part") {
       return typeahead ? "combobox_typeahead" : "composite_left_select";
     }
-    if (typeahead) return "combobox_typeahead";
     const dateMode = inferDatePickerInteractionMode(el);
     if (dateMode) return dateMode;
+    if (typeahead) return "combobox_typeahead";
     return "plain_text";
   }
   function walkOpenShadows(root, visit) {
@@ -1345,7 +1465,9 @@
     ".byted-select-option",
     ".ud-select-option",
     "[class*='select-option']",
-    "[class*='select-item']"
+    "[class*='select__option']",
+    "[class*='select-item']",
+    "[class*='tree__node']"
   ].join(",");
   var TYPEAHEAD_POPUP_SEL = [
     ".ant-select-dropdown",
@@ -1359,15 +1481,20 @@
     ".mtd-select-dropdown",
     ".lion-select-dropdown",
     "[class*='select-dropdown']",
+    "[class*='select__dropdown']",
     "[class*='SelectDropdown']",
-    "[class*='select-popup']"
+    "[class*='select-popup']",
+    "[class*='select__popup']",
+    "[class*='treeSelect__overlay']",
+    "[class*='tree-select__overlay']",
+    "[class*='TreeSelectOverlay']"
   ].join(",");
   function isElementVisibleDeep(n) {
     if (!(n instanceof HTMLElement)) return false;
     const st = window.getComputedStyle(n);
     return st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0;
   }
-  function sampleTypeaheadOptionsNearby(el, max) {
+  function sampleTypeaheadOptionsNearby(el, max, exclude) {
     const out = [];
     const seen = /* @__PURE__ */ new Set();
     const push = (t) => {
@@ -1393,6 +1520,16 @@
     };
     walkOpenShadows(document, tryRoot);
     if (out.length === 0 && rid) tryRoot(document);
+    const nearControl = (p) => {
+      if (exclude?.has(p)) return false;
+      const a = el.getBoundingClientRect();
+      const b = p.getBoundingClientRect();
+      if (b.width < 40 || b.height < 20) return false;
+      const below = Math.abs(b.top - a.bottom) <= 80;
+      const above = Math.abs(a.top - b.bottom) <= 80;
+      const hOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0;
+      return (below || above) && hOverlap;
+    };
     if (out.length === 0) {
       const visibleBoxes = [];
       walkOpenShadows(document, (r) => {
@@ -1402,7 +1539,7 @@
           visibleBoxes.push(lb);
         });
       });
-      if (visibleBoxes.length === 1) {
+      if (visibleBoxes.length === 1 && nearControl(visibleBoxes[0])) {
         visibleBoxes[0].querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
           const t = n.textContent;
           if (t) push(t);
@@ -1417,7 +1554,7 @@
         });
       });
       const leaves = popups.filter((p) => !popups.some((o) => o !== p && p.contains(o)));
-      if (leaves.length === 1) {
+      if (leaves.length === 1 && nearControl(leaves[0])) {
         leaves[0].querySelectorAll(OPTION_SAMPLE_SEL).forEach((n) => {
           const t = n.textContent;
           if (t) push(t);
@@ -1442,6 +1579,7 @@
       );
     } catch {
     }
+    forceCloseMtdSelectPopups();
   }
   function sampleNativeSelectOptions(sel, max) {
     const out = [];
@@ -1468,8 +1606,8 @@
   }
   function probeKeywordForTypeahead(label, placeholder) {
     const hay = `${label || ""} ${placeholder || ""}`;
-    if (/学校|院校|大学|school|university|college/i.test(hay)) return "\u5927\u5B66";
-    if (/城市|地区|省份|户籍|籍贯|居住|city|province/i.test(hay)) return "\u5317\u4EAC";
+    if (/学校|院校|大学|school|university|college/i.test(hay)) return "大学";
+    if (/城市|地区|省份|户籍|籍贯|居住|city|province/i.test(hay)) return "北京";
     return null;
   }
   function dispatchKeyForProbe(el, key) {
@@ -1542,6 +1680,7 @@
   async function closeProbeOverlay(ctrl) {
     dispatchKeyForProbe(ctrl, "Escape");
     dismissOpenOverlays();
+    forceCloseMtdSelectPopups();
     try {
       ctrl.blur();
     } catch {
@@ -1552,14 +1691,27 @@
     const maxProbes = opts?.maxProbes ?? 32;
     const deadline = Date.now() + (opts?.budgetMs ?? 15e3);
     let probes = 0;
-    const pollSamples = async (ctrl, timeoutMs) => {
+    const pollSamples = async (ctrl, timeoutMs, exclude) => {
       const start = Date.now();
       for (; ; ) {
-        const s = sampleTypeaheadOptionsNearby(ctrl, 40);
+        const s = sampleTypeaheadOptionsNearby(ctrl, 40, exclude);
         if (s.length) return s;
         if (Date.now() - start >= timeoutMs) return [];
         await sleepMs(130);
       }
+    };
+    const collectVisiblePopups = () => {
+      const found = /* @__PURE__ */ new Set();
+      walkOpenShadows(document, (r) => {
+        r.querySelectorAll('[role="listbox"]').forEach((lb) => {
+          const st = window.getComputedStyle(lb);
+          if (st.display !== "none" && st.visibility !== "hidden") found.add(lb);
+        });
+        r.querySelectorAll(TYPEAHEAD_POPUP_SEL).forEach((p) => {
+          if (isElementVisibleDeep(p)) found.add(p);
+        });
+      });
+      return found;
     };
     for (const f of fields) {
       if (probes >= maxProbes || Date.now() > deadline) break;
@@ -1589,13 +1741,22 @@
       probes++;
       const origValue = ctrl.value;
       try {
+        for (let i = 0; i < 3 && collectVisiblePopups().size > 0; i++) {
+          dismissOpenOverlays();
+          try {
+            ctrl.blur();
+          } catch {
+          }
+          await sleepMs(140);
+        }
+        const leftovers = collectVisiblePopups();
         await openDropdownForProbe(host, ctrl);
-        let samples = await pollSamples(ctrl, 650);
+        let samples = await pollSamples(ctrl, 650, leftovers);
         if (!samples.length && !ctrl.readOnly && !ctrl.disabled) {
           const kw = probeKeywordForTypeahead(f.labelText, f.placeholder);
           if (kw) {
             setProbeText(ctrl, kw);
-            samples = await pollSamples(ctrl, 900);
+            samples = await pollSamples(ctrl, 900, leftovers);
             setProbeText(ctrl, origValue);
           }
         }

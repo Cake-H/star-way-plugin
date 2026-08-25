@@ -11,6 +11,7 @@ import {
   pathWithinShadowRoot,
   querySelectorDeep,
 } from "../shared/shadowSelect";
+import { forceCloseMtdSelectPopups } from "../shared/fill";
 
 /**
  * 单页字段上限 120：服务端只取前 120 条，且 selector 白名单只认这批；
@@ -343,7 +344,7 @@ export function buildStableSelector(el: Element): string | null {
   // 无 id/name/data-* 时用路径；可附加 class 缩小范围（同页多个 .input 时更稳）
   const withClass = buildPathSelectorWithOptionalClass(el);
   if (withClass) return withClass;
-  return buildPathSelector(el);
+  return buildPathSelector(el) ?? buildPathSelectorUnchecked(el);
 }
 
 /** 含 open Shadow 的控件：生成可经 querySelectorDeep 回写的选择器 */
@@ -361,7 +362,8 @@ function buildFieldSelector(el: HTMLElement): string | null {
     buildAttributeSelector(el) ??
     buildFormilyFieldScopeSelector(el) ??
     buildPathSelectorWithOptionalClass(el) ??
-    buildPathSelector(el)
+    buildPathSelector(el) ??
+    buildPathSelectorUnchecked(el)
   );
 }
 
@@ -415,6 +417,7 @@ function buildPathSelectorWithOptionalClass(el: Element): string | null {
   const cls = pickStableClasses(el);
   if (!cls.length) return null;
   const path = buildPathSelector(el);
+  if (!path) return null;
   const parts = path.split(" > ");
   if (parts.length < 1) return null;
   const last = parts[parts.length - 1]!;
@@ -439,15 +442,23 @@ function buildPathSelectorWithOptionalClass(el: Element): string | null {
   return null;
 }
 
-function buildPathSelector(el: Element): string {
+/**
+ * 完整爬到 body 的路径选择器。
+ * 曾有 14 层深度上限：深嵌套表单（美团 mtd 简历页控件距 body 20+ 层）爬到一半
+ * 就以中段祖先收尾，再无条件拼 `body >` 前缀，生成永不匹配的假选择器，
+ * 导致写入阶段全部降级为题面兜底。现在不再截断（40 层仅作病态深树保险），
+ * 且优先锚定最近的有唯一 id 的祖先（路径更短、抗局部 DOM 调整），
+ * 最后校验选择器能解析回元素本身，失败返回 null 由调用方换其它策略。
+ */
+function buildPathSelector(el: Element): string | null {
   const segments: string[] = [];
   let cur: Element | null = el;
-  const limit = 14;
+  let anchor = "body";
   let depth = 0;
-  while (cur && cur !== document.body && cur !== document.documentElement && depth < limit) {
+  while (cur && cur !== document.body && cur !== document.documentElement && depth < 40) {
     const parent: HTMLElement | null = cur.parentElement;
+    if (!parent) return null;
     const tag = cur.tagName.toLowerCase();
-    if (!parent) break;
     const sameTag = Array.from(parent.children).filter(
       (c: Element) => c.tagName === cur!.tagName
     );
@@ -455,7 +466,51 @@ function buildPathSelector(el: Element): string {
     segments.unshift(`${tag}:nth-of-type(${nth})`);
     cur = parent;
     depth++;
+    // 爬到有全局唯一 id 的祖先即锚定（body 除外，保持原 `body > ...` 形态）
+    if (cur !== document.body && cur !== document.documentElement && cur.id) {
+      const idSel = `#${CSS.escape(cur.id)}`;
+      try {
+        if (document.querySelectorAll(idSel).length === 1) {
+          anchor = idSel;
+          break;
+        }
+      } catch {
+        /* id 含特殊字符时忽略，继续上爬 */
+      }
+    }
   }
+  if (anchor === "body" && cur !== document.body) return null;
+  if (!segments.length) return null;
+  const sel = `${anchor} > ${segments.join(" > ")}`;
+  try {
+    if (document.querySelector(sel) !== el) return null;
+  } catch {
+    return null;
+  }
+  return sel;
+}
+
+/**
+ * 最终兜底：不校验的全路径。隐藏副本（响应式双份 DOM）会让校验版解析到
+ * 首个匹配而非本元素，此时宁要一条「可能漂移但完整」的路径也不要丢字段 ——
+ * 写入阶段还有题面/位置校验拦截错位命中。
+ */
+function buildPathSelectorUnchecked(el: Element): string | null {
+  const segments: string[] = [];
+  let cur: Element | null = el;
+  let depth = 0;
+  while (cur && cur !== document.body && cur !== document.documentElement && depth < 60) {
+    const parent: HTMLElement | null = cur.parentElement;
+    if (!parent) break;
+    const tag = cur.tagName.toLowerCase();
+    const sameTag = Array.from(parent.children).filter(
+      (c: Element) => c.tagName === cur!.tagName
+    );
+    segments.unshift(`${tag}:nth-of-type(${sameTag.indexOf(cur) + 1})`);
+    cur = parent;
+    depth++;
+  }
+  if (cur !== document.body || !segments.length) return null;
   return `body > ${segments.join(" > ")}`;
 }
 
@@ -823,9 +878,14 @@ function resolveSnapshotInteractionMode(
   ) {
     return typeahead ? "combobox_typeahead" : "composite_left_select";
   }
-  if (typeahead) return "combobox_typeahead";
+  /**
+   * 日期选择器必须先于 typeahead：美团 mtd-date-picker 的只读输入同时命中
+   * inferInteractionMode 的「readonly + [class*=picker]」规则（误判 combobox_typeahead），
+   * 而 inferDatePickerInteractionMode 自带题面/占位符守卫，不会误吞真下拉。
+   */
   const dateMode = inferDatePickerInteractionMode(el);
   if (dateMode) return dateMode;
+  if (typeahead) return "combobox_typeahead";
   return "plain_text";
 }
 
@@ -992,6 +1052,8 @@ function dismissOpenOverlays(): void {
   } catch {
     /* ignore */
   }
+  // 美团 mtd-select 弹层对 Escape 不敏感，需要完整 pointer 序列点击弹层外
+  forceCloseMtdSelectPopups();
 }
 
 function sampleNativeSelectOptions(sel: HTMLSelectElement, max: number): string[] {
@@ -1124,6 +1186,9 @@ function setProbeText(el: HTMLInputElement, value: string): void {
 async function closeProbeOverlay(ctrl: HTMLInputElement): Promise<void> {
   dispatchKeyForProbe(ctrl, "Escape");
   dismissOpenOverlays();
+  // 美团 mtd 弹层不吃 Escape：探测后必须确定性关掉，否则单例弹层滞留，
+  // 后续字段采到的还是上一个下拉的选项
+  forceCloseMtdSelectPopups();
   try {
     ctrl.blur();
   } catch {

@@ -40,6 +40,24 @@ function isRoughlyVisible(el: HTMLElement): boolean {
   return false;
 }
 
+/**
+ * 字段控件可见性：原生 checkbox/radio 常被组件库做成「透明覆盖在样式壳上」
+ * （美团 mtd-checkbox：input opacity 0，壳可见可点）—— 此时以壳的可见性为准，
+ * 否则选择器命中/label 兜底都会把这类控件误判为不可见而丢弃。
+ * 注意从 parentElement 起查：input 自身 class 就带 checkbox（mtd-checkbox-input），
+ * el.closest 会命中自身。
+ */
+function isFieldControlVisible(el: HTMLElement): boolean {
+  if (isRoughlyVisible(el)) return true;
+  if (el instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(el.type)) {
+    const wrap = el.parentElement?.closest(
+      '[class*="checkbox"], [class*="Checkbox"], [class*="radio"], [class*="Radio"], label'
+    );
+    if (wrap instanceof HTMLElement && isRoughlyVisible(wrap)) return true;
+  }
+  return false;
+}
+
 function rowCaption(el: HTMLElement): string {
   const row = el.closest(
     ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr"
@@ -422,6 +440,26 @@ function labelMatchesField(caption: string, labelText: string): boolean {
 }
 
 /**
+ * 日期区间半区的题面等价物：美团 mtd 把「在校时间」行内两个输入框的占位符写成
+ * 「入学时间」「毕业时间」，行容器里也没有 label 节点 —— 题面校验会误判选择器失配。
+ * date_start/end 半区允许「入学/开始/start」「毕业/结束/end」类题面兜底（互斥防错配）。
+ */
+function dateRoleCaptionMatches(
+  caption: string,
+  compoundSegment: string | null | undefined
+): boolean {
+  const s = (compoundSegment || "").toLowerCase();
+  const cap = caption.replace(/[*＊:：\s]/g, "");
+  if (s === "date_start") {
+    return /(入学|开始|起始|start)/i.test(cap) && !/(毕业|结束|截止|end)/i.test(cap);
+  }
+  if (s === "date_end") {
+    return /(毕业|结束|截止|end)/i.test(cap) && !/(入学|开始|起始)/i.test(cap);
+  }
+  return false;
+}
+
+/**
  * 快照时各字段控件的文档绝对坐标注册表。写回期路径选择器在 React 页可能漂移
  * （命中同页其他字段），同名题面（跨块的「描述」）歧义时按原位置就近归位。
  * 仅存活于页面会话内：COLLECT_SNAPSHOT 与 APPLY_ASSIGNMENTS 之间 DOM 位置不变。
@@ -473,7 +511,7 @@ export function resolveVisibleFieldElement(
   if (selKey) {
     try {
       const hit = querySelectorDeep(document, selKey);
-      if (hit instanceof HTMLElement && isRoughlyVisible(hit)) {
+      if (hit instanceof HTMLElement && isFieldControlVisible(hit)) {
         let ok = true;
         // 题面校验：React 重渲染后路径选择器可能命中同页其他字段
         // （项目描述的选择器漂到实习描述）。题面具体且明确失配时按未命中处理；
@@ -481,7 +519,12 @@ export function resolveVisibleFieldElement(
         if (label) {
           const cap = rowCaption(hit);
           const capT = cap.replace(/[*＊:：\s]/g, "").trim();
-          if (capT && !GENERIC_CAPTION_RE.test(capT) && !labelMatchesField(cap, label)) {
+          if (
+            capT &&
+            !GENERIC_CAPTION_RE.test(capT) &&
+            !labelMatchesField(cap, label) &&
+            !dateRoleCaptionMatches(cap, compoundSegment)
+          ) {
             ok = false;
           }
         }
@@ -504,9 +547,17 @@ export function resolveVisibleFieldElement(
   const walk = (scope: Document | ShadowRoot) => {
     scope.querySelectorAll("input, textarea, select").forEach((n) => {
       if (!(n instanceof HTMLElement)) return;
-      if (!isRoughlyVisible(n)) return;
-      const cap = rowCaption(n);
-      if (!labelMatchesField(cap, label)) return;
+      if (!isFieldControlVisible(n)) return;
+      let cap = rowCaption(n);
+      // 勾选控件的题面常在自己的包装 label 里（美团页脚协议勾选：form-item 行结构
+      // 之外、无 placeholder），rowCaption 取不到时用包装 label / aria-label 兜底
+      if (!cap && n instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(n.type)) {
+        cap = norm(
+          n.closest("label")?.textContent || n.getAttribute("aria-label") || ""
+        );
+      }
+      if (!labelMatchesField(cap, label) && !dateRoleCaptionMatches(cap, compoundSegment))
+        return;
       if (compoundSegment === "date_start" && !/(入学|开始|start)/i.test(cap + label)) {
         if (/结束|毕业|end/i.test(cap)) return;
       }

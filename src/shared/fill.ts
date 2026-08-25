@@ -245,6 +245,54 @@ export function pressKeyOn(el: Element, key: string, code?: string): void {
   }
 }
 
+/**
+ * 美团 mtd-select 弹层是 body 级单例，实测 Escape / blur / 单发 mousedown 都关不掉，
+ * 只认「目标在弹层与外壳之外」的完整 pointer 事件序列；选项被点选或点开另一个
+ * select 时会自动收。探测/写入收尾时用它确定性关闭，避免残留弹层污染下一个字段的
+ * 候选采集与命中（单例弹层内容切换存在时序窗，曾被采成「手机区号=男/女」）。
+ */
+export function forceCloseMtdSelectPopups(): void {
+  let open: Element | null = null;
+  try {
+    open = document.querySelector(".mtd-select-popup-wrapper");
+  } catch {
+    return;
+  }
+  if (!open) return;
+  const target: EventTarget = document.body ?? document.documentElement;
+  const init: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX: 8,
+    clientY: 8,
+    button: 0,
+  };
+  try {
+    target.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        ...init,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+      })
+    );
+    target.dispatchEvent(new MouseEvent("mousedown", init));
+    target.dispatchEvent(
+      new PointerEvent("pointerup", {
+        ...init,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+      })
+    );
+    target.dispatchEvent(new MouseEvent("mouseup", init));
+    target.dispatchEvent(new MouseEvent("click", init));
+  } catch {
+    /* ignore */
+  }
+}
+
 function normalizeForMatch(s: string): string {
   return s
     .replace(/\s+/g, " ")

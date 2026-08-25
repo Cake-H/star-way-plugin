@@ -1,5 +1,6 @@
 import {
   commitFormControlValue,
+  forceCloseMtdSelectPopups,
   pressKeyOn,
   setInputValue,
   setSelectMultipleValue,
@@ -188,6 +189,14 @@ function tryFillByFormilyI18n(keys: string[], val: string): boolean {
       // 未匹配到 option 时不得报成功
       if (!setSelectValue(inp, val)) continue;
     } else {
+      // 伪下拉过滤框不兜底直写（写字不提交选项，假成功）
+      if (
+        inp instanceof HTMLInputElement &&
+        (inp.closest(COMBOBOX_SHELL_SEL) ||
+          inp.getAttribute("role") === "combobox" ||
+          inp.getAttribute("aria-haspopup") === "listbox")
+      )
+        continue;
       setInputValue(inp, val);
     }
     markFilled(inp);
@@ -444,6 +453,15 @@ function tryFillByLabelText(
     if (inp instanceof HTMLInputElement) {
       const type = (inp.type || "text").toLowerCase();
       if (type === "checkbox" || type === "radio") return false;
+      // 伪下拉（美团 mtd-select 等）内的 input 是搜索/过滤框：直接写字不会提交选项，
+      // 只会留下"框里有字但没选中"的假成功，必须交给下拉点选路径
+      if (
+        inp.closest(COMBOBOX_SHELL_SEL) ||
+        inp.getAttribute("role") === "combobox" ||
+        inp.getAttribute("aria-haspopup") === "listbox"
+      ) {
+        return false;
+      }
       setInputValue(inp, val);
       markFilled(inp);
       return true;
@@ -524,6 +542,15 @@ function tryFillByAriaPlaceholder(keys: string[], val: string): boolean {
       .filter(Boolean)
       .join("\n");
 
+    // 伪下拉（美团 mtd-select 等）的 input 是搜索/过滤框：占位符常就是题面
+    // （如「学院名称」），直接写字不会提交选项，只会留下假成功
+    if (
+      inp.closest(COMBOBOX_SHELL_SEL) ||
+      inp.getAttribute("role") === "combobox" ||
+      inp.getAttribute("aria-haspopup") === "listbox"
+    )
+      return;
+
     for (const k of sorted) {
       if (hay.includes(k)) {
         hit = inp;
@@ -586,6 +613,13 @@ function tryFillByAncestorRow(keys: string[], val: string): boolean {
         ["hidden", "file", "button", "submit", "reset", "image", "radio", "checkbox"].includes(
           t
         )
+      )
+        return;
+      // 同上：伪下拉过滤框不兜底直写
+      if (
+        inp.closest(COMBOBOX_SHELL_SEL) ||
+        inp.getAttribute("role") === "combobox" ||
+        inp.getAttribute("aria-haspopup") === "listbox"
       )
         return;
     }
@@ -1051,6 +1085,9 @@ const DATE_PANEL_CONTAINER_SEL = [
   ".ant-picker-dropdown",
   ".ant-picker-panel",
   ".mtd-date-picker-dropdown",
+  ".mtd-datepicker-pop-wrapper",
+  ".mtd-datepicker-pop",
+  ".mtd-month-calendar",
   ".el-date-picker",
   ".el-picker-panel",
   ".el-date-editor",
@@ -1117,6 +1154,7 @@ const DATE_MONTH_CELL_SEL = [
   ".el-month-table td",
   ".t-date-picker__cell",
   ".n-date-panel-month",
+  ".mtd-month-panel-list-data",
   "[class*='month-cell']",
 ].join(",");
 
@@ -1445,6 +1483,67 @@ async function clickMonthCellInPanel(panel: HTMLElement, month: number): Promise
 }
 
 /**
+ * 美团 mtd 月历面板（.mtd-month-calendar，「在校时间」等年月字段用）：
+ * 头部只有「年」步进（left/right-switcher 每次 ±1 年），没有月导航按钮，
+ * 通用 navigateDatePanelTo 的「月差值步进」会在它身上振荡不收敛。
+ * 专用路径：读 .mtd-month-calendar-year-btn 的年 → 步进到目标年 → 点「N月」格。
+ */
+function findMtdMonthCalendar(panel: HTMLElement | null): HTMLElement | null {
+  const pick = (root: ParentNode | null): HTMLElement | null => {
+    if (!root) return null;
+    try {
+      const cal = root.querySelector(".mtd-month-calendar");
+      if (cal instanceof HTMLElement) {
+        const st = window.getComputedStyle(cal);
+        if (st.display !== "none" && st.visibility !== "hidden") return cal;
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+  if (panel) {
+    if (panel.matches?.(".mtd-month-calendar")) return panel;
+    const inPanel = pick(panel);
+    if (inPanel) return inPanel;
+  }
+  return pick(document);
+}
+
+async function applyMtdMonthCalendar(
+  cal: HTMLElement,
+  ctrl: HTMLInputElement,
+  ym: { y: number; m: number }
+): Promise<boolean> {
+  const readYear = (): number | null => {
+    const btn = cal.querySelector(".mtd-month-calendar-year-btn");
+    const t = (btn?.textContent || "").replace(/\s+/g, "");
+    const m = t.match(/(\d{4})/);
+    return m ? Number(m[1]) : null;
+  };
+  for (let i = 0; i < 60; i++) {
+    const y = readYear();
+    if (y === null) return false;
+    if (y === ym.y) break;
+    const sel =
+      y < ym.y
+        ? ".mtd-month-calendar-year-switcher.right-switcher"
+        : ".mtd-month-calendar-year-switcher.left-switcher";
+    const btn = cal.querySelector(sel);
+    if (!(btn instanceof HTMLElement)) return false;
+    await humanClick(btn);
+    await sleep(140);
+  }
+  if (readYear() !== ym.y) return false;
+  const cells = Array.from(cal.querySelectorAll(".mtd-month-panel-list-data"));
+  const target = cells.find(
+    (c) => (c.textContent || "").replace(/\s+/g, "") === `${ym.m}月`
+  );
+  if (!(target instanceof HTMLElement)) return false;
+  await humanClick(target);
+  await sleep(240);
+  return inputValueLooksLikeYearMonth(ctrl, ym);
+}
+
+/**
  * 区间面板配对补点：本半区点完后面板仍开着、同壳另一输入框仍空，
  * 且批次里登记了另一半（targetRole 对称）的值 —— 在同一次面板会话里
  * 导航并点选另一半，一次提交整个区间（半选状态 Escape 会还原，等于没填）。
@@ -1607,6 +1706,20 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     return false;
   }
 
+  // 美团 mtd 月历：年步进 + 月份格，须走专用路径（通用月导航在它身上不收敛）
+  const mtdCal = findMtdMonthCalendar(panel);
+  if (mtdCal && (ym || parts)) {
+    const target = ym ?? { y: parts!.y, m: parts!.m };
+    const ok = await applyMtdMonthCalendar(mtdCal, ctrl, target);
+    if (ok) {
+      markFilled(ctrl);
+      dismissDateOverlay();
+      return true;
+    }
+    dismissDateOverlay();
+    return false;
+  }
+
   if (ym) {
     const navOk = await navigateDatePanelTo(panel, ym.y, ym.m);
     if (!navOk) {
@@ -1658,6 +1771,8 @@ function dismissDateOverlay(): void {
   } catch {
     /* ignore */
   }
+  // 美团 mtd-select 弹层不吃 Escape，需完整 pointer 点击序列收尾
+  forceCloseMtdSelectPopups();
 }
 
 function shouldSkipAssignment(a: PluginFieldAssignmentDto): boolean {
@@ -1734,7 +1849,24 @@ async function waitForFieldCommitted(
  * 隐藏 input 的 value 仍为空 —— 只看 ctrl.value 会把成功选中误判为失败，
  * 进而走「直接写文本」兜底，出现「框里有字但没真正选中，要手动点一下」。
  */
+/**
+ * 美团 mtd-select-filter 的「已提交值」只认外壳 label：
+ * 过滤文本直接进 input.value，若把它当落值会在「点选项前」就误判提交成功，
+ * 出现「框里有字但没真正选中」。提交后 MTD 清空 input、把值渲染到
+ * .mtd-select-filter-label（占位态带 -hint 后缀），所以 label 非占位才算数。
+ */
+function mtdSelectCommittedText(ctrl: HTMLInputElement): string | null {
+  const host = ctrl.closest(".mtd-select");
+  if (!(host instanceof HTMLElement)) return null;
+  const label = host.querySelector(".mtd-select-filter-label");
+  if (!(label instanceof HTMLElement)) return "";
+  if (label.classList.contains("mtd-select-filter-hint")) return "";
+  return normLabelText(label.textContent || "");
+}
+
 function comboboxCommittedText(ctrl: HTMLInputElement): string {
+  const mtd = mtdSelectCommittedText(ctrl);
+  if (mtd !== null) return mtd;
   const parts: string[] = [ctrl.value || ""];
   const host = ctrl.closest(COMBOBOX_SHELL_SEL);
   if (host instanceof HTMLElement) {
@@ -1748,7 +1880,8 @@ function comboboxCommittedText(ctrl: HTMLInputElement): string {
 }
 
 function dropdownShowsExpected(ctrl: HTMLInputElement, expected: string): boolean {
-  if (controlShowsExpected(ctrl, expected)) return true;
+  // mtd 外壳：input.value 是过滤文本不算落值，直接走 label 校验
+  if (mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
   const shown = normLabelText(comboboxCommittedText(ctrl));
   if (!shown) return false;
   for (const v of expandValueVariants(expected)) {
@@ -2261,9 +2394,18 @@ async function applyCheckableAssignment(
   if (!kind) return false;
 
   const values = kind === "checkbox" ? splitMultiValue(val) : [val];
-  const group = collectCheckableGroup(ctrl, kind).filter(
-    (el) => el instanceof HTMLElement && isRoughlyVisible(el)
-  );
+  const group = collectCheckableGroup(ctrl, kind).filter((el) => {
+    if (!(el instanceof HTMLElement)) return false;
+    if (isRoughlyVisible(el)) return true;
+    // 自定义勾选组件常把原生 input 透明覆盖在样式壳上（美团 mtd-checkbox 等）：
+    // input opacity 0 但壳可见可点，不能按「不可见」过滤掉。
+    // 注意从 parentElement 起查 —— input 自身的 class 就带 checkbox（mtd-checkbox-input），
+    // el.closest 会命中自身导致永远被过滤
+    const wrap = el.parentElement?.closest(
+      '[class*="checkbox"], [class*="Checkbox"], [class*="radio"], [class*="Radio"], label'
+    );
+    return wrap instanceof HTMLElement && isRoughlyVisible(wrap);
+  });
   if (!group.length) return false;
 
   let anySuccess = false;
@@ -2355,7 +2497,7 @@ async function humanClick(el: HTMLElement): Promise<void> {
 }
 
 const DROPDOWN_POPUP_SEL =
-  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"]';
+  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, .mtd-select-popup, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"], [class*="select-popup"]';
 
 function hasVisibleOptions(): boolean {
   return collectVisibleOptions().length > 0;
@@ -2489,11 +2631,30 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   if (!(ctrl instanceof HTMLInputElement)) {
     return applyOneAssignmentCore({ ...a, interactionMode: null });
   }
-  if (isFillMarked(ctrl)) return tryFillByLabelText(a.labelText, val);
+  if (isFillMarked(ctrl)) {
+    // mtd 外壳按提交态甄别：已提交且与目标一致 → 直接成功（幂等重跑）；
+    // 标记残留但选中态被清空（框架重渲染/早前误标记）→ 去标记重走下拉路径
+    if (mtdSelectCommittedText(ctrl) !== null) {
+      if (dropdownShowsExpected(ctrl, val)) return true;
+      ctrl.removeAttribute(FILL_MARK);
+    } else {
+      return tryFillByLabelText(a.labelText, val);
+    }
+  }
 
   const hostEl =
     ctrl.closest(COMBOBOX_SHELL_SEL) ??
     (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
+
+  // 禁用控件不可写：已提交值与目标一致视为成功（幂等；美团手机区号固定 +86），
+  // 否则快速失败 —— 继续走点击/键入只会空耗十几秒各轮重试
+  if (ctrl.disabled || hostEl instanceof HTMLElement && hostEl.classList.contains("mtd-select-disabled")) {
+    if (dropdownShowsExpected(ctrl, val)) {
+      markFilled(ctrl);
+      return true;
+    }
+    return false;
+  }
 
   const mode = (a.interactionMode || "").toLowerCase();
   const fixedSelect =
@@ -2628,11 +2789,16 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
 
   // Final fallback: direct text input
   setInputValue(ctrl, val);
-  if (await waitForFieldCommitted(ctrl, val, 1600)) {
+  // 伪下拉外壳（美团 mtd 等）：input.value 可能只是过滤文本，须按外壳落值校验；
+  // 非下拉场景维持原 input 值校验
+  const committed = hostEl
+    ? await waitForDropdownCommitted(ctrl, val, 1600)
+    : await waitForFieldCommitted(ctrl, val, 1600);
+  if (committed) {
     markFilled(ctrl);
     return true;
   }
-  if (controlShowsExpected(ctrl, val)) {
+  if (!hostEl && controlShowsExpected(ctrl, val)) {
     markFilled(ctrl);
     return true;
   }
@@ -2710,13 +2876,14 @@ async function applyMultiSelectAssignment(a: PluginFieldAssignmentDto): Promise<
     picked.push(target);
   }
 
-  // 关闭面板：Escape 优先，其次点外壳
+  // 关闭面板：Escape 优先，其次点外壳；mtd 弹层两者都不吃，需完整点击序列
   pressKeyOn(ctrl, "Escape", "Escape");
   await sleep(120);
   if (hasVisibleOptions() && hostEl instanceof HTMLElement) {
     await humanClick(hostEl);
     await sleep(120);
   }
+  forceCloseMtdSelectPopups();
 
   if (!picked.length) return false;
 
