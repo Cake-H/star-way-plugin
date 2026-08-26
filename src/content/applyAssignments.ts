@@ -2050,8 +2050,19 @@ function scoreOptionLabel(text: string, target: string): number {
   for (const v of expandValueVariants(target)) {
     if (!v) continue;
     if (t === v) best = Math.max(best, 100);
-    else if (t.startsWith(v) || v.startsWith(t)) best = Math.max(best, 85);
-    else if (t.includes(v) || v.includes(t)) best = Math.max(best, 70);
+    else if (t.startsWith(v) || v.startsWith(t)) {
+      // 长度悬殊的前缀不算候选：「上海」是「上海灵曼科技有限公司」的前缀但显然
+      // 不是同一实体，给 85 会点中错误选项并把错误值提交进表单（公司/学校/专业等
+      // 长文本字段高发）。「本科」vs「本科及以上」这类短枚举（长者 <6 字）不受影响。
+      const shorter = Math.min(t.length, v.length);
+      const longer = Math.max(t.length, v.length);
+      best = Math.max(best, longer >= 6 && shorter / longer < 0.5 ? 55 : 85);
+    } else if (t.includes(v) || v.includes(t)) {
+      // 同上：选项只是目标的一小段（如选项「大学」vs 目标「江苏科技大学」）不应入选
+      const shorter = Math.min(t.length, v.length);
+      const longer = Math.max(t.length, v.length);
+      best = Math.max(best, longer >= 6 && shorter / longer < 0.5 ? 55 : 70);
+    }
   }
   if (best < 80) {
     const ts = stripParens(t);
@@ -2566,11 +2577,43 @@ async function typeSearchPrefixes(
       : [val];
   for (let i = 0; i < prefixes.length; i++) {
     const tgt = resolveTarget();
+    const sigBefore = optionListSignature(tgt);
     typeInputSearchText(tgt, prefixes[i]!);
     pressKeyOn(tgt, "ArrowDown", "ArrowDown");
-    await sleep(i === 0 ? 480 : 320);
+    // 等搜索结果到达即继续（上限 600/400ms ≈ 原盲等 480/320ms + 渲染余量）
+    await waitOptionListSettled(sigBefore, i === 0 ? 600 : 400, tgt);
     const pick = pickBestOption(collectVisibleOptions(tgt), val);
     if (pick && scoreOptionLabel(optionText(pick), val) >= 80) break;
+  }
+}
+
+/** 选项列表内容指纹：用于「等待远程搜索结果到达 / 判定列表已稳定」 */
+function optionListSignature(ctrl?: HTMLInputElement): string {
+  const opts = collectVisibleOptions(ctrl);
+  let s = opts.length + "|";
+  for (let i = 0; i < Math.min(opts.length, 6); i++) {
+    s += optionText(opts[i]!).slice(0, 12) + ",";
+  }
+  return s;
+}
+
+/**
+ * 打字后等远程搜索结果：列表内容一变即继续（再留 80ms 渲染余量），
+ * 不变则等到 cap。替代原固定 320~480ms 盲等——本地过滤的下拉即时返回，
+ * 远程接口慢时仍等满，行为与旧盲等等价。
+ */
+async function waitOptionListSettled(
+  prevSig: string,
+  capMs: number,
+  ctrl?: HTMLInputElement
+): Promise<void> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < capMs) {
+    await sleep(90);
+    if (optionListSignature(ctrl) !== prevSig) {
+      await sleep(80);
+      return;
+    }
   }
 }
 
@@ -2581,9 +2624,34 @@ async function waitAndPickOption(
   ctrl?: HTMLInputElement
 ): Promise<HTMLElement | null> {
   const start = Date.now();
+  let lastSig = "";
+  let stablePolls = 0;
   while (Date.now() - start < timeoutMs) {
-    const pick = pickBestOption(collectVisibleOptions(ctrl), target, samples);
+    const opts = collectVisibleOptions(ctrl);
+    const pick = pickBestOption(opts, target, samples);
     if (pick) return pick;
+    // 提前认输：列表非空且连续 3 次轮询内容不变仍无候选，再等满超时也不会出现
+    // 匹配项（本地全量列表场景必如此）。
+    // 例外：搜索框里有查询文本时，可见列表可能是远程结果返回前的「陈旧列表」
+    // （实测美团学校字段：键入后备值时上一论的全量列表还挂着，400ms 认输会
+    // 抢在远程结果到达前放弃，导致 fallback 链整体失效）。此时放宽到 1200ms。
+    if (opts.length > 0) {
+      const sig = optionListSignature(ctrl);
+      if (sig === lastSig) {
+        stablePolls++;
+        let searchText = ctrl?.value?.trim() ?? "";
+        if (!searchText && ctrl) {
+          const host = ctrl.closest(COMBOBOX_SHELL_SEL);
+          const inner = host?.querySelector(INNER_INPUT_SEL);
+          if (inner instanceof HTMLInputElement) searchText = inner.value.trim();
+        }
+        const minWait = searchText ? 1200 : 400;
+        if (stablePolls >= 3 && Date.now() - start >= minWait) return null;
+      } else {
+        stablePolls = 0;
+        lastSig = sig;
+      }
+    }
     await sleep(120);
   }
   return pickBestOption(collectVisibleOptions(ctrl), target, samples);
@@ -2662,6 +2730,24 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     mode === "composite_left_select" ||
     (ctrl.readOnly && !!hostEl);
 
+  /** 是否美团 mtd-select 外壳（label 落值语义，点选后可能需关弹层才提交） */
+  const isMtdSelect = mtdSelectCommittedText(ctrl) !== null;
+
+  /**
+   * 落值校验：常规轮询未过时，对 mtd 单例弹层补一次「主动关弹层再短验」。
+   * 实测 mtd 本地过滤列表（工作类型等）点选只进「待提交高亮」，弹层关闭才真正
+   * 落值到 label；不关弹层直接判负会整轮误报（值其实对、还丢了幂等标记，
+   * 后续增量批次整轮重跑）。非 mtd 控件行为不变。
+   */
+  const verifyCommitted = async (target: string, ms: number): Promise<boolean> => {
+    if (await waitForDropdownCommitted(ctrl, target, ms)) return true;
+    if (isMtdSelect) {
+      forceCloseMtdSelectPopups();
+      return waitForDropdownCommitted(ctrl, target, 500);
+    }
+    return false;
+  };
+
   /**
    * 可搜索下拉的搜索框常是下拉内的另一个 input（美团/可搜索 select），
    * 打字与 Enter/ArrowDown 要落到它身上；没有内层框才用 ctrl。
@@ -2680,17 +2766,18 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   const confirmSelection = (): Promise<void> =>
     confirmDropdownSelection(resolveTypeTarget());
 
-  const tryPickAndConfirm = async (): Promise<boolean> => {
-    let waitMs = 2600;
-    if (isDropdownLoading()) waitMs = 4000;
+  const tryPickAndConfirm = async (waitCapMs?: number): Promise<boolean> => {
+    let waitMs = waitCapMs ?? 2600;
+    if (isDropdownLoading()) waitMs = waitCapMs ? Math.max(waitCapMs, 2000) : 4000;
     const pick = await waitAndPickOption(val, a.optionLabelsSample, waitMs, ctrl);
     if (!pick || !pick.isConnected) return false;
     await humanClick(pick);
     await sleep(160);
     // 点选后先看是否落值（含外壳选中节点）；未落值再 Enter/Tab 兜底确认高亮项
-    if (!(await waitForDropdownCommitted(ctrl, val, 1600))) {
+    // 失败路径上限 800/900ms：mtd 等组件点击落值是同步的，超时再等也不会落
+    if (!(await verifyCommitted(val, 800))) {
       await confirmSelection();
-      if (!(await waitForDropdownCommitted(ctrl, val, 1800))) return false;
+      if (!(await verifyCommitted(val, 900))) return false;
     }
     markFilled(ctrl);
     dismissDateOverlay();
@@ -2698,11 +2785,27 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     return true;
   };
 
-  // Attempt 1: click to open, no typing for fixed selects
+  /**
+   * 尝试 1（不输入、直接在全量列表翻找）的收益预判：
+   * - 只读固定下拉（fixedSelect）无法键入，必须保留完整直选；
+   * - 扫描样本里有与目标匹配的项 → 列表不输入也可能翻到，保留直选（快速路径）；
+   * - 样本非空但无匹配 → 不输入时的列表 == 扫描时采到的首页，必不中，
+   *   跳过（远程搜索下拉：学校/城市等，原路径每字段白等 2.6~4s）；
+   * - 无样本（级联子级/扫描未采到）→ 保留一次低成本直选（700ms 上限），
+   *   防扫描漏采导致误跳过。
+   */
+  const sampleList = a.optionLabelsSample ?? [];
+  const sampleHasMatch = sampleList.some(
+    (s) => scoreOptionLabel(String(s), val) >= 80
+  );
   dismissDateOverlay();
   await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
   if (fixedSelect) {
     if (await tryPickAndConfirm()) return true;
+  } else if (sampleHasMatch) {
+    if (await tryPickAndConfirm()) return true;
+  } else if (sampleList.length === 0) {
+    if (await tryPickAndConfirm(700)) return true;
   }
 
   // Attempt 2: type full value to search
@@ -2716,8 +2819,10 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   dismissDateOverlay();
   await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
   if (val.length > 2) {
+    const tgt3 = resolveTypeTarget();
+    const sigBefore3 = optionListSignature(tgt3);
     typeInto(val.slice(0, 2));
-    await sleep(480);
+    await waitOptionListSettled(sigBefore3, 600, tgt3);
   }
   if (await tryPickAndConfirm()) return true;
   await sleep(220);
@@ -2738,15 +2843,17 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
 
     dismissDateOverlay();
     await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    const tgtFb = resolveTypeTarget();
+    const sigBeforeFb = optionListSignature(tgtFb);
     typeInto(fb);
-    await sleep(480);
+    await waitOptionListSettled(sigBeforeFb, 600, tgtFb);
     const fbPick = await waitAndPickOption(fb, a.optionLabelsSample, 2600, ctrl);
     if (fbPick && fbPick.isConnected) {
       await humanClick(fbPick);
       await sleep(160);
-      if (!(await waitForDropdownCommitted(ctrl, fb, 1600))) {
+      if (!(await verifyCommitted(fb, 800))) {
         await confirmSelection();
-        if (await waitForDropdownCommitted(ctrl, fb, 1800)) {
+        if (await verifyCommitted(fb, 900)) {
           markFilled(ctrl);
           dismissDateOverlay();
           if (needsCascadeSettle(a)) await sleep(800);
@@ -2763,16 +2870,18 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     dismissDateOverlay();
     await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
     if (fb.length > 2) {
+      const tgtFb2 = resolveTypeTarget();
+      const sigBeforeFb2 = optionListSignature(tgtFb2);
       typeInto(fb.slice(0, 2));
-      await sleep(480);
+      await waitOptionListSettled(sigBeforeFb2, 600, tgtFb2);
     }
     const fbPick2 = await waitAndPickOption(fb, a.optionLabelsSample, 2000, ctrl);
     if (fbPick2 && fbPick2.isConnected) {
       await humanClick(fbPick2);
       await sleep(160);
-      if (!(await waitForDropdownCommitted(ctrl, fb, 1600))) {
+      if (!(await verifyCommitted(fb, 800))) {
         await confirmSelection();
-        if (await waitForDropdownCommitted(ctrl, fb, 1800)) {
+        if (await verifyCommitted(fb, 900)) {
           markFilled(ctrl);
           dismissDateOverlay();
           if (needsCascadeSettle(a)) await sleep(800);
@@ -2790,9 +2899,9 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   // Final fallback: direct text input
   setInputValue(ctrl, val);
   // 伪下拉外壳（美团 mtd 等）：input.value 可能只是过滤文本，须按外壳落值校验；
-  // 非下拉场景维持原 input 值校验
+  // 非下拉场景维持原 input 值校验。mtd 关弹层时若支持自由录入会把键入文本落值。
   const committed = hostEl
-    ? await waitForDropdownCommitted(ctrl, val, 1600)
+    ? await verifyCommitted(val, 1600)
     : await waitForFieldCommitted(ctrl, val, 1600);
   if (committed) {
     markFilled(ctrl);
@@ -2804,6 +2913,13 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   }
   // 失败：清掉残留搜索文本，且不打填充标记 —— 保留后续增量/终态批次的重试资格
   setInputValue(ctrl, "");
+  // 延迟复核：mtd 等组件的落值可能滞后于各轮等待窗口（弹层关闭/失焦后才渲染
+  // 已选 label）。直接判负会误报错误描边，还丢幂等标记导致下批整轮重跑。
+  await sleep(1200);
+  if (dropdownShowsExpected(ctrl, val)) {
+    markFilled(ctrl);
+    return true;
+  }
   return false;
 }
 
@@ -3304,8 +3420,8 @@ export async function applyAutofillAssignmentsProgressive(
 ): Promise<AutofillApplyResult> {
   resetAutofillCascadeState();
   setDateRangePeersFromBatch(assignments);
-  const pauseBefore = opts.pauseBeforeWriteMs ?? 220;
-  const pauseAfter = opts.pauseAfterWriteMs ?? 160;
+  const pauseBefore = opts.pauseBeforeWriteMs ?? 120;
+  const pauseAfter = opts.pauseAfterWriteMs ?? 90;
   let applied = 0;
   let skipped = 0;
   const fieldResults: PluginFieldFeedbackItem[] = [];

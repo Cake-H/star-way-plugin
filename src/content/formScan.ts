@@ -145,8 +145,16 @@ function resolveFieldCaption(el: HTMLElement): string {
     if (parts.length) return cleanCaption(parts.join(" "));
   }
 
+  // 插件自身描边写入的提示 title（错误/阻塞悬浮文案）不能当字段名，
+  // 否则下一次扫描的 label 被污染（实测美团：错误描边后字段名变成「本项未写入…」）
   const titleAttr = el.getAttribute("title");
-  if (titleAttr?.trim()) return cleanCaption(titleAttr);
+  if (
+    titleAttr?.trim() &&
+    !el.hasAttribute("data-sa-af-ring") &&
+    !el.hasAttribute("data-sa-block-reason")
+  ) {
+    return cleanCaption(titleAttr);
+  }
 
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
     const id = el.id;
@@ -402,6 +410,9 @@ function pickStableClasses(el: HTMLElement): string[] {
         c.length < 48 &&
         !c.startsWith("ng-") &&
         !c.startsWith("v-") &&
+        // 本扩展自己的描边 class 不是稳定特征：增量批次/重跑时元素可能已被描边，
+        // 带进选择器会在描边清理后失配
+        !c.startsWith("sa-af-") &&
         !/^data-v-/.test(c) &&
         !/^css-/.test(c)
     )

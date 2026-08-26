@@ -493,18 +493,21 @@
     }
     return false;
   }
+  var ROW_SELECTOR = ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr";
+  var ROW_LABEL_SELECTOR = "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name], [class*='form-item-label'], [class*='FormItemLabel'], .label";
   function rowCaption(el) {
-    const row = el.closest(
-      ".arco-form-item, .semi-form-field, .ant-form-item, .ud-formily-item, [data-form-field-id], [class*='form-item'], [class*='FormItem'], .field-row, tr"
-    );
     const ph = (el.getAttribute("placeholder") || "").trim();
     const phGeneric = ph && GENERIC_CAPTION_RE.test(ph.replace(/[*＊:：\s]/g, ""));
     if (ph && !phGeneric) return norm(ph);
-    if (row) {
-      const label = row.querySelector(
-        "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name]"
-      );
-      if (label?.textContent) return norm(label.textContent);
+    let cur = el.parentElement;
+    for (let hops = 0; cur && hops < 10; hops++) {
+      if (cur.matches(ROW_SELECTOR)) {
+        for (const l of cur.querySelectorAll(ROW_LABEL_SELECTOR)) {
+          const t = norm(l.textContent || "");
+          if (t) return t;
+        }
+      }
+      cur = cur.parentElement;
     }
     return ph ? norm(ph) : "";
   }
@@ -2581,8 +2584,15 @@
     for (const v of expandValueVariants(target)) {
       if (!v) continue;
       if (t === v) best = Math.max(best, 100);
-      else if (t.startsWith(v) || v.startsWith(t)) best = Math.max(best, 85);
-      else if (t.includes(v) || v.includes(t)) best = Math.max(best, 70);
+      else if (t.startsWith(v) || v.startsWith(t)) {
+        const shorter = Math.min(t.length, v.length);
+        const longer = Math.max(t.length, v.length);
+        best = Math.max(best, longer >= 6 && shorter / longer < 0.5 ? 55 : 85);
+      } else if (t.includes(v) || v.includes(t)) {
+        const shorter = Math.min(t.length, v.length);
+        const longer = Math.max(t.length, v.length);
+        best = Math.max(best, longer >= 6 && shorter / longer < 0.5 ? 55 : 70);
+      }
     }
     if (best < 80) {
       const ts = stripParens(t);
@@ -3014,18 +3024,57 @@
     const prefixes = val.length > 8 ? [val.slice(0, 2), val.slice(0, 4), val.slice(0, Math.min(12, val.length)), val] : [val];
     for (let i = 0; i < prefixes.length; i++) {
       const tgt = resolveTarget();
+      const sigBefore = optionListSignature(tgt);
       typeInputSearchText(tgt, prefixes[i]);
       pressKeyOn(tgt, "ArrowDown", "ArrowDown");
-      await sleep(i === 0 ? 480 : 320);
+      await waitOptionListSettled(sigBefore, i === 0 ? 600 : 400, tgt);
       const pick = pickBestOption(collectVisibleOptions(tgt), val);
       if (pick && scoreOptionLabel(optionText(pick), val) >= 80) break;
     }
   }
+  function optionListSignature(ctrl) {
+    const opts = collectVisibleOptions(ctrl);
+    let s = opts.length + "|";
+    for (let i = 0; i < Math.min(opts.length, 6); i++) {
+      s += optionText(opts[i]).slice(0, 12) + ",";
+    }
+    return s;
+  }
+  async function waitOptionListSettled(prevSig, capMs, ctrl) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < capMs) {
+      await sleep(90);
+      if (optionListSignature(ctrl) !== prevSig) {
+        await sleep(80);
+        return;
+      }
+    }
+  }
   async function waitAndPickOption(target, samples, timeoutMs, ctrl) {
     const start = Date.now();
+    let lastSig = "";
+    let stablePolls = 0;
     while (Date.now() - start < timeoutMs) {
-      const pick = pickBestOption(collectVisibleOptions(ctrl), target, samples);
+      const opts = collectVisibleOptions(ctrl);
+      const pick = pickBestOption(opts, target, samples);
       if (pick) return pick;
+      if (opts.length > 0) {
+        const sig = optionListSignature(ctrl);
+        if (sig === lastSig) {
+          stablePolls++;
+          let searchText = ctrl?.value?.trim() ?? "";
+          if (!searchText && ctrl) {
+            const host = ctrl.closest(COMBOBOX_SHELL_SEL);
+            const inner = host?.querySelector(INNER_INPUT_SEL);
+            if (inner instanceof HTMLInputElement) searchText = inner.value.trim();
+          }
+          const minWait = searchText ? 1200 : 400;
+          if (stablePolls >= 3 && Date.now() - start >= minWait) return null;
+        } else {
+          stablePolls = 0;
+          lastSig = sig;
+        }
+      }
       await sleep(120);
     }
     return pickBestOption(collectVisibleOptions(ctrl), target, samples);
@@ -3083,6 +3132,15 @@
     }
     const mode = (a.interactionMode || "").toLowerCase();
     const fixedSelect = mode === "single_select" || mode === "composite_left_select" || ctrl.readOnly && !!hostEl;
+    const isMtdSelect = mtdSelectCommittedText(ctrl) !== null;
+    const verifyCommitted = async (target, ms) => {
+      if (await waitForDropdownCommitted(ctrl, target, ms)) return true;
+      if (isMtdSelect) {
+        forceCloseMtdSelectPopups();
+        return waitForDropdownCommitted(ctrl, target, 500);
+      }
+      return false;
+    };
     const resolveTypeTarget = () => {
       if (hostEl instanceof HTMLElement) {
         const inner = hostEl.querySelector(INNER_INPUT_SEL);
@@ -3094,26 +3152,34 @@
       typeInputSearchText(resolveTypeTarget(), text);
     };
     const confirmSelection = () => confirmDropdownSelection(resolveTypeTarget());
-    const tryPickAndConfirm = async () => {
-      let waitMs = 2600;
-      if (isDropdownLoading()) waitMs = 4e3;
+    const tryPickAndConfirm = async (waitCapMs) => {
+      let waitMs = waitCapMs ?? 2600;
+      if (isDropdownLoading()) waitMs = waitCapMs ? Math.max(waitCapMs, 2e3) : 4e3;
       const pick = await waitAndPickOption(val, a.optionLabelsSample, waitMs, ctrl);
       if (!pick || !pick.isConnected) return false;
       await humanClick(pick);
       await sleep(160);
-      if (!await waitForDropdownCommitted(ctrl, val, 1600)) {
+      if (!await verifyCommitted(val, 800)) {
         await confirmSelection();
-        if (!await waitForDropdownCommitted(ctrl, val, 1800)) return false;
+        if (!await verifyCommitted(val, 900)) return false;
       }
       markFilled(ctrl);
       dismissDateOverlay();
       if (needsCascadeSettle(a)) await sleep(800);
       return true;
     };
+    const sampleList = a.optionLabelsSample ?? [];
+    const sampleHasMatch = sampleList.some(
+      (s) => scoreOptionLabel(String(s), val) >= 80
+    );
     dismissDateOverlay();
     await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
     if (fixedSelect) {
       if (await tryPickAndConfirm()) return true;
+    } else if (sampleHasMatch) {
+      if (await tryPickAndConfirm()) return true;
+    } else if (sampleList.length === 0) {
+      if (await tryPickAndConfirm(700)) return true;
     }
     dismissDateOverlay();
     await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
@@ -3123,8 +3189,10 @@
     dismissDateOverlay();
     await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
     if (val.length > 2) {
+      const tgt3 = resolveTypeTarget();
+      const sigBefore3 = optionListSignature(tgt3);
       typeInto(val.slice(0, 2));
-      await sleep(480);
+      await waitOptionListSettled(sigBefore3, 600, tgt3);
     }
     if (await tryPickAndConfirm()) return true;
     await sleep(220);
@@ -3140,15 +3208,17 @@
       if (!fb) continue;
       dismissDateOverlay();
       await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+      const tgtFb = resolveTypeTarget();
+      const sigBeforeFb = optionListSignature(tgtFb);
       typeInto(fb);
-      await sleep(480);
+      await waitOptionListSettled(sigBeforeFb, 600, tgtFb);
       const fbPick = await waitAndPickOption(fb, a.optionLabelsSample, 2600, ctrl);
       if (fbPick && fbPick.isConnected) {
         await humanClick(fbPick);
         await sleep(160);
-        if (!await waitForDropdownCommitted(ctrl, fb, 1600)) {
+        if (!await verifyCommitted(fb, 800)) {
           await confirmSelection();
-          if (await waitForDropdownCommitted(ctrl, fb, 1800)) {
+          if (await verifyCommitted(fb, 900)) {
             markFilled(ctrl);
             dismissDateOverlay();
             if (needsCascadeSettle(a)) await sleep(800);
@@ -3164,16 +3234,18 @@
       dismissDateOverlay();
       await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
       if (fb.length > 2) {
+        const tgtFb2 = resolveTypeTarget();
+        const sigBeforeFb2 = optionListSignature(tgtFb2);
         typeInto(fb.slice(0, 2));
-        await sleep(480);
+        await waitOptionListSettled(sigBeforeFb2, 600, tgtFb2);
       }
       const fbPick2 = await waitAndPickOption(fb, a.optionLabelsSample, 2e3, ctrl);
       if (fbPick2 && fbPick2.isConnected) {
         await humanClick(fbPick2);
         await sleep(160);
-        if (!await waitForDropdownCommitted(ctrl, fb, 1600)) {
+        if (!await verifyCommitted(fb, 800)) {
           await confirmSelection();
-          if (await waitForDropdownCommitted(ctrl, fb, 1800)) {
+          if (await verifyCommitted(fb, 900)) {
             markFilled(ctrl);
             dismissDateOverlay();
             if (needsCascadeSettle(a)) await sleep(800);
@@ -3188,7 +3260,7 @@
       }
     }
     setInputValue(ctrl, val);
-    const committed = hostEl ? await waitForDropdownCommitted(ctrl, val, 1600) : await waitForFieldCommitted(ctrl, val, 1600);
+    const committed = hostEl ? await verifyCommitted(val, 1600) : await waitForFieldCommitted(ctrl, val, 1600);
     if (committed) {
       markFilled(ctrl);
       return true;
@@ -3198,6 +3270,11 @@
       return true;
     }
     setInputValue(ctrl, "");
+    await sleep(1200);
+    if (dropdownShowsExpected(ctrl, val)) {
+      markFilled(ctrl);
+      return true;
+    }
     return false;
   }
   async function applyMultiSelectAssignment(a) {
@@ -3517,8 +3594,8 @@
   async function applyAutofillAssignmentsProgressive(assignments, opts) {
     resetAutofillCascadeState();
     setDateRangePeersFromBatch(assignments);
-    const pauseBefore = opts.pauseBeforeWriteMs ?? 220;
-    const pauseAfter = opts.pauseAfterWriteMs ?? 160;
+    const pauseBefore = opts.pauseBeforeWriteMs ?? 120;
+    const pauseAfter = opts.pauseAfterWriteMs ?? 90;
     let applied = 0;
     let skipped = 0;
     const fieldResults = [];
@@ -3671,7 +3748,9 @@
       if (parts.length) return cleanCaption(parts.join(" "));
     }
     const titleAttr = el.getAttribute("title");
-    if (titleAttr?.trim()) return cleanCaption(titleAttr);
+    if (titleAttr?.trim() && !el.hasAttribute("data-sa-af-ring") && !el.hasAttribute("data-sa-block-reason")) {
+      return cleanCaption(titleAttr);
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
       const id = el.id;
       if (id) {
@@ -3861,7 +3940,9 @@
   }
   function pickStableClasses(el) {
     return (el.getAttribute("class") || "").trim().split(/\s+/).filter(
-      (c) => c && c.length < 48 && !c.startsWith("ng-") && !c.startsWith("v-") && !/^data-v-/.test(c) && !/^css-/.test(c)
+      (c) => c && c.length < 48 && !c.startsWith("ng-") && !c.startsWith("v-") && // 本扩展自己的描边 class 不是稳定特征：增量批次/重跑时元素可能已被描边，
+      // 带进选择器会在描边清理后失配
+      !c.startsWith("sa-af-") && !/^data-v-/.test(c) && !/^css-/.test(c)
     ).slice(0, 3);
   }
   function buildPathSelectorWithOptionalClass(el) {
