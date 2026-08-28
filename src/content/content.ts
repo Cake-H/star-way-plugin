@@ -142,7 +142,7 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
               ? ordered.flatMap(expandAssignmentSteps)
               : ordered;
             const delay =
-              typeof msg.stepDelayMs === "number" ? msg.stepDelayMs : 320;
+              typeof msg.stepDelayMs === "number" ? msg.stepDelayMs : 120;
             const clearFillMarks = () => {
               document.querySelectorAll("[data-sa-filled]").forEach((n) => {
                 if (n instanceof HTMLElement) n.removeAttribute("data-sa-filled");
@@ -163,8 +163,8 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
               const { applied, skipped, fieldResults } =
                 await applyAutofillAssignmentsProgressive(toApply, {
                   stepDelayMs: delay,
-                  pauseBeforeWriteMs: 120,
-                  pauseAfterWriteMs: 90,
+                  pauseBeforeWriteMs: 60,
+                  pauseAfterWriteMs: 45,
                   onStep: ({ phase, appliedThis, assignment, outcome }) => {
                     if (phase === "before") {
                       setAutofillStepHighlight(assignment);

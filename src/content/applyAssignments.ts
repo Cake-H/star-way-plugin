@@ -3061,10 +3061,10 @@ async function clickUdOptionItem(el: HTMLElement): Promise<void> {
   };
   fire("pointerover");
   fire("mouseover");
-  await sleep(120);
+  await sleep(60);
   fire("pointerdown");
   fire("mousedown");
-  await sleep(80);
+  await sleep(40);
   fire("pointerup");
   fire("mouseup");
   fire("click");
@@ -3401,7 +3401,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     }
     markFilled(ctrl);
     dismissDateOverlay();
-    if (needsCascadeSettle(a)) await sleep(800);
+    if (needsCascadeSettle(a)) await sleep(500);
     return true;
   };
 
@@ -3598,13 +3598,13 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
         if (await verifyCommitted(fb, 900)) {
           markFilled(ctrl);
           dismissDateOverlay();
-          if (needsCascadeSettle(a)) await sleep(800);
+          if (needsCascadeSettle(a)) await sleep(500);
           return true;
         }
       } else {
         markFilled(ctrl);
         dismissDateOverlay();
-        if (needsCascadeSettle(a)) await sleep(800);
+        if (needsCascadeSettle(a)) await sleep(500);
         return true;
       }
     }
@@ -3626,13 +3626,13 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
         if (await verifyCommitted(fb, 900)) {
           markFilled(ctrl);
           dismissDateOverlay();
-          if (needsCascadeSettle(a)) await sleep(800);
+          if (needsCascadeSettle(a)) await sleep(500);
           return true;
         }
       } else {
         markFilled(ctrl);
         dismissDateOverlay();
-        if (needsCascadeSettle(a)) await sleep(800);
+        if (needsCascadeSettle(a)) await sleep(500);
         return true;
       }
     }
@@ -3663,7 +3663,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
       // 弹层可能没真正展开（点击被关残留层吞掉/远程列表未返回）：ArrowDown 催开
       // 全量列表再补采一次，避免「其他」兜底因采不到选项而哑火（实测证书名字段）
       pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
-      await sleep(600);
+      await sleep(400);
       opts = collectVisibleOptions(ctrl);
     }
     const other = opts.find((o) =>
@@ -4217,8 +4217,8 @@ export async function applyAutofillAssignmentsProgressive(
 ): Promise<AutofillApplyResult> {
   resetAutofillCascadeState();
   setDateRangePeersFromBatch(assignments);
-  const pauseBefore = opts.pauseBeforeWriteMs ?? 120;
-  const pauseAfter = opts.pauseAfterWriteMs ?? 90;
+  const pauseBefore = opts.pauseBeforeWriteMs ?? 60;
+  const pauseAfter = opts.pauseAfterWriteMs ?? 45;
   let applied = 0;
   let skipped = 0;
   const fieldResults: PluginFieldFeedbackItem[] = [];

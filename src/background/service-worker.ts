@@ -724,7 +724,7 @@ chrome.runtime.onMessage.addListener(
               type: "APPLY_ASSIGNMENTS",
               assignments,
               progressive: true,
-              stepDelayMs: 320,
+              stepDelayMs: 120,
               snapshotFieldLabels,
               blockedFields: result.blockedFields ?? [],
               // 增量补填：保留 partial 期间已填控件的描边与 fill 标记
@@ -796,7 +796,7 @@ chrome.runtime.onMessage.addListener(
               type: "APPLY_ASSIGNMENTS",
               assignments,
               progressive: true,
-              stepDelayMs: 320,
+              stepDelayMs: 120,
               snapshotFieldLabels,
               blockedFields: result.blockedFields ?? [],
               // 首个增量批次清零高亮，后续批次保留此前已填控件的描边
