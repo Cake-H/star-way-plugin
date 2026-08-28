@@ -1,8 +1,10 @@
 import {
   applyAutofillAssignments,
   applyAutofillAssignmentsProgressive,
+  educationCascadeRanksOfPlan,
   expandAssignmentSteps,
   resetAutofillCascadeState,
+  setEducationCascadePlanRanks,
   setAutofillDateFieldPrecision,
   sortAssignmentsByOrder,
 } from "./applyAssignments";
@@ -97,6 +99,7 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
     }
 
     if (msg?.type === "COLLECT_SNAPSHOT") {
+      console.log("[sa-cs] COLLECT_SNAPSHOT enter", location.href.slice(0, 60));
       void (async () => {
         try {
           await expandResumeSectionsBeforeSnapshot(
@@ -104,6 +107,7 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
           );
           const page = collectPageFormSnapshot();
           await enrichSnapshotWithDropdownSamples(page.fields);
+          console.log("[sa-cs] COLLECT_SNAPSHOT fields=", page.fields.length);
           sendResponse(page);
         } catch (e) {
           sendResponse({
@@ -124,7 +128,13 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
             const labels = msg.snapshotFieldLabels;
             const assign = (msg.assignments ?? []).map((a, i) => ({
               ...a,
-              labelText: a.labelText ?? labels?.[i] ?? null,
+              // labelText 为空串时 ?? 不会回退；题面是选择器漂移校验的最后防线，
+              // 优先级：非空 labelText → 后端逐条 i18nLabel → 快照按位 labels[i]
+              labelText:
+                (a.labelText?.trim() ? a.labelText : null) ??
+                (a.i18nLabel?.trim() ? a.i18nLabel : null) ??
+                labels?.[i] ??
+                null,
             }));
             const progressive = msg.progressive === true;
             const ordered = sortAssignmentsByOrder(assign);
@@ -142,6 +152,9 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
             setAutofillDateFieldPrecision(msg.dateFieldPrecision ?? null);
             const preserveMarks = msg.preserveMarks === true;
             resetAutofillCascadeState();
+            // 教育级联守卫只等计划里真实存在的上游层级（字节无学院数据下发，
+            // 按计划外字段阻塞会让 专业/学历 永远被静默跳过）
+            setEducationCascadePlanRanks(educationCascadeRanksOfPlan(toApply));
             if (progressive && toApply.length > 0) {
               if (!preserveMarks) {
                 clearFillMarks();

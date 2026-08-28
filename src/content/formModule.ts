@@ -1,5 +1,5 @@
 import type { PluginPageFormFieldDto } from "../shared/pluginTypes";
-import { querySelectorDeep } from "../shared/shadowSelect";
+import { querySelectorAllDeep, querySelectorDeep } from "../shared/shadowSelect";
 import { resolveCanonicalFieldTarget } from "./atsFieldKeys";
 
 /** 与 snapshotExpand SECTION 信号对齐：用题面锚点计数已有行数 */
@@ -64,7 +64,7 @@ const ROW_SELECTOR =
 const ROW_LABEL_SELECTOR =
   "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name], [class*='form-item-label'], [class*='FormItemLabel'], .label";
 
-function rowCaption(el: HTMLElement): string {
+export function rowCaption(el: HTMLElement): string {
   const ph = (el.getAttribute("placeholder") || "").trim();
   // 通用占位符（「请输入/请选择」）不含题面语义：穿透到行 label，
   // 否则锚点计数（项目名称/学校名称…）会被通用占位符遮蔽成 0
@@ -521,15 +521,23 @@ export function resolveVisibleFieldElement(
 
   if (selKey) {
     try {
-      const hit = querySelectorDeep(document, selKey);
-      if (hit instanceof HTMLElement && isFieldControlVisible(hit)) {
+      // 同一选择器可能命中多个节点（字节 ud 每个 [data-form-field-id] 在 DOM 里
+      // 有 ×2 的模板/隐藏副本）：只查第一个会在首个是隐藏副本时整段放弃、落进
+      // label 模糊走查，被「学历类型 ⊃ 学历」这类包含关系误配到别的字段。
+      // 遍历全部匹配，逐个做可见性/题面/位置校验；多个通过时优先题面精确相等者。
+      const hits = querySelectorAllDeep(document, selKey);
+      const passing: { el: HTMLElement; exact: boolean }[] = [];
+      for (const hit of hits) {
+        if (!(hit instanceof HTMLElement) || !isFieldControlVisible(hit)) continue;
         let ok = true;
+        let exact = false;
         // 题面校验：React 重渲染后路径选择器可能命中同页其他字段
         // （项目描述的选择器漂到实习描述）。题面具体且明确失配时按未命中处理；
         // 题面为空或是「请输入」类通用占位时无法判断，放行。
         if (label) {
           const cap = rowCaption(hit);
           const capT = cap.replace(/[*＊:：\s]/g, "").trim();
+          exact = capT === label;
           if (
             capT &&
             !GENERIC_CAPTION_RE.test(capT) &&
@@ -542,7 +550,10 @@ export function resolveVisibleFieldElement(
         // 位置校验：同名题面（各经历块的「描述」）label 校验无法区分，
         // 命中元素远离快照原位置即视为漂移
         if (ok && origin && distToOrigin(hit) > SELECTOR_DRIFT_TOLERANCE_PX) ok = false;
-        if (ok) return hit;
+        if (ok) passing.push({ el: hit, exact });
+      }
+      if (passing.length) {
+        return (passing.find((p) => p.exact) ?? passing[0]!).el;
       }
     } catch {
       /* fall through */
@@ -552,7 +563,7 @@ export function resolveVisibleFieldElement(
   if (!label) return null;
   const moduleIndex = parseModuleIndexFromClientKey(clientFieldKey);
 
-  type Cand = { el: HTMLElement; top: number; left: number; dist: number };
+  type Cand = { el: HTMLElement; top: number; left: number; dist: number; exact: boolean };
   const cands: Cand[] = [];
 
   const walk = (scope: Document | ShadowRoot) => {
@@ -599,13 +610,28 @@ export function resolveVisibleFieldElement(
         }
       }
       const r = n.getBoundingClientRect();
-      cands.push({ el: n, top: r.top, left: r.left, dist: distToOrigin(n) });
+      cands.push({
+        el: n,
+        top: r.top,
+        left: r.left,
+        dist: distToOrigin(n),
+        exact: cap.replace(/[*＊:：\s]/g, "").trim() === label,
+      });
     });
     scope.querySelectorAll("*").forEach((el) => {
       if (el instanceof HTMLElement && el.shadowRoot) walk(el.shadowRoot);
     });
   };
   walk(document);
+
+  // 精确题面优先：label「学历」的包含匹配会同时收进「学历类型」字段
+  // （labelMatchesField 是包含即中）。存在精确相等候选时丢弃仅包含匹配者，
+  // 从源头防止解析到相邻的同族字段。组合段（日期半区/区号等）题面语义特殊，不动。
+  if (!compoundSegment && cands.some((c) => c.exact) && cands.some((c) => !c.exact)) {
+    for (let i = cands.length - 1; i >= 0; i--) {
+      if (!cands[i]!.exact) cands.splice(i, 1);
+    }
+  }
 
   cands.sort((a, b) => a.top - b.top || a.left - b.left);
   if (!cands.length) return null;

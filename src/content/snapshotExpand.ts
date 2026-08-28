@@ -224,6 +224,126 @@ function composedContextText(start: HTMLElement, maxHops: number): string {
 const MAX_EXPAND_ROWS_PER_SIGNAL = 8;
 const MAX_EXPAND_CLICKS_STRUCTURED = 40;
 
+/**
+ * 字节校招（jobs.bytedance.com，formily array-card）：
+ * 每个可重复模块是 `#formily-item-{key}_list` 容器，行 = `[class*="apply-form-array-card-content"]`，
+ * 「添加」按钮就在容器内。该站的模块标题是样式化 div，通用标题选择器扫不到（scope=null），
+ * 导致「已有行数」恒为 0（重复加行）、且按上下文文案找「添加」会跨模块点错按钮
+ * （实测「项目」的点击落到了「教育经历」按钮上）。对该 DOM 结构走确定性映射。
+ */
+const BYTED_FORMILY_LIST_KEYS: Record<string, string[]> = {
+  education: ["education_list"],
+  work: ["career_list", "work_list"],
+  internship: ["career_list", "internship_list"],
+  project: ["project_list"],
+  competition: ["competition_list"],
+  certificate: ["certificate_list"],
+  language: ["language_list"],
+  portfolio: ["works_list"],
+};
+
+/** 检测到字节 formily 数组卡片结构时返回 true */
+function isBytedFormilyArrayPage(): boolean {
+  return (
+    document.querySelector(
+      '[id^="formily-item-"][id$="_list"] [class*="apply-form-array-card"]'
+    ) !== null
+  );
+}
+
+function bytedListContainerFor(signal: string): HTMLElement | null {
+  const keys = BYTED_FORMILY_LIST_KEYS[signal];
+  if (!keys) return null;
+  for (const k of keys) {
+    const el = document.getElementById(`formily-item-${k}`);
+    if (el instanceof HTMLElement) return el;
+  }
+  return null;
+}
+
+function countBytedArrayCards(container: HTMLElement): number {
+  return container.querySelectorAll('[class*="apply-form-array-card-content"]').length;
+}
+
+function findBytedListAddButton(container: HTMLElement): HTMLElement | null {
+  const textOk = (n: Element): boolean => {
+    const t = (n.textContent || "").replace(/\s+/g, "");
+    return /^(\+?添加|\+\s*新增|添加.{0,8}|新增.{0,8})$/.test(t) && t.length <= 12;
+  };
+  // 优先真正的可点击元素：卡片「操作区」的 wrapper div 文案同样命中但 click 事件
+  // 绑在内部 button 上，点 wrapper 不会冒泡到子级（实测第二段卡片因此加不上）。
+  // 列表级「添加」在最底部，取 y 最大者。
+  const realBtns = Array.from(
+    container.querySelectorAll('button, [role="button"], a')
+  ).filter(
+    (n): n is HTMLElement =>
+      n instanceof HTMLElement && textOk(n) && isClickableVisible(n)
+  );
+  if (realBtns.length) {
+    realBtns.sort(
+      (a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y
+    );
+    return realBtns[0];
+  }
+  const cands = container.querySelectorAll("span, div");
+  for (const n of cands) {
+    if (!(n instanceof HTMLElement)) continue;
+    if (!textOk(n)) continue;
+    if (!isClickableVisible(n)) continue;
+    return n;
+  }
+  return null;
+}
+
+async function waitCardGrowth(container: HTMLElement, before: number, timeoutMs: number): Promise<void> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (countBytedArrayCards(container) > before) return;
+    await sleep(90);
+  }
+}
+
+/**
+ * 字节 formily 页的确定性展开。返回 true 表示已按字节路径处理（调用方不再走通用逻辑）。
+ */
+async function expandBytedFormilySections(
+  counts: Map<string, number>,
+  totalBudget: number
+): Promise<void> {
+  let spent = 0;
+  const handledContainers = new Set<HTMLElement>();
+  for (const grp of SECTION_TITLE_GROUPS) {
+    const wantRaw = counts.get(grp.signal) ?? 0;
+    if (wantRaw <= 0) continue;
+    const container = bytedListContainerFor(grp.signal);
+    // 该站无对应 list（如 skill）：直接跳过，绝不去全局猜「添加」按钮
+    if (!container || handledContainers.has(container)) continue;
+    handledContainers.add(container);
+    const want = Math.min(wantRaw, MAX_EXPAND_ROWS_PER_SIGNAL);
+    let need = Math.min(Math.max(0, want - countBytedArrayCards(container)), totalBudget - spent);
+    console.log("[sa-expand] byted grp", grp.signal, "want", want, "cards", countBytedArrayCards(container), "need", need);
+    let dryClicks = 0;
+    while (need > 0 && spent < totalBudget && dryClicks < 3) {
+      const btn = findBytedListAddButton(container);
+      if (!btn) break;
+      const before = countBytedArrayCards(container);
+      safeClick(btn);
+      spent++;
+      await waitCardGrowth(container, before, 1500);
+      const after = countBytedArrayCards(container);
+      console.log("[sa-expand] byted click", grp.signal, before, "→", after);
+      if (after > before) {
+        need--;
+        dryClicks = 0;
+      } else {
+        // 页面可能尚未完成水合（点击被吞）：重试，不消耗 need
+        dryClicks++;
+        await sleep(400);
+      }
+    }
+  }
+}
+
 function escapeReForCount(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -456,6 +576,18 @@ export async function expandResumeSectionsBeforeSnapshot(
   const counts = serverMap;
   const totalBudget = MAX_EXPAND_CLICKS_STRUCTURED;
   let spent = 0;
+  console.log(
+    "[sa-expand] start",
+    location.href.slice(0, 60),
+    JSON.stringify(Object.fromEntries(counts))
+  );
+
+  // 字节校招 formily 数组卡片页：确定性映射展开，跳过通用标题推断
+  if (isBytedFormilyArrayPage()) {
+    await expandBytedFormilySections(counts, totalBudget);
+    refreshAutofillHighlightShadowStyles();
+    return;
+  }
 
   /** 同一 DOM「添加」可连点多次，上限为该模块仍需补的行数；toggle 类（展开/更多）最多一次 */
   const clicksPerAddTarget = new Map<HTMLElement, number>();
@@ -498,6 +630,18 @@ export async function expandResumeSectionsBeforeSnapshot(
     // 已有条数 ≥ 后端条数：一条都不加（页面默认自带一条的常见形态在此被识别）
     let need = Math.max(0, want - existing);
     need = Math.min(need, totalBudget - spent);
+    console.log(
+      "[sa-expand] grp",
+      grp.signal,
+      "want",
+      want,
+      "existing",
+      existing,
+      "need",
+      need,
+      "scope",
+      scope ? String((scope as HTMLElement).className || scope.tagName).slice(0, 60) : "null"
+    );
     if (need <= 0) continue;
 
     let done = 0;
@@ -512,6 +656,12 @@ export async function expandResumeSectionsBeforeSnapshot(
       }
       const beforeControls = countNativeFormControlsApprox();
       if (!tryClickRow(btn, need)) break;
+      console.log(
+        "[sa-expand] click",
+        grp.signal,
+        "btn=",
+        (btn.textContent || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 20)
+      );
       done++;
       spent++;
       // 等新行渲染完成（含最后一次点击），避免快照漏采刚展开的行

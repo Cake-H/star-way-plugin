@@ -61,6 +61,33 @@ export function querySelectorDeep(
   }
 }
 
+/** 在 document 或某一 shadowRoot 内解析选择器，返回全部匹配（含嵌套 shadow 编码） */
+export function querySelectorAllDeep(
+  root: Document | ShadowRoot,
+  selector: string
+): Element[] {
+  if (!selector.startsWith(SHADOW_SELECTOR_PREFIX)) {
+    try {
+      return Array.from(root.querySelectorAll(selector));
+    } catch {
+      return [];
+    }
+  }
+  const p = parseShadowSelector(selector);
+  if (!p) return [];
+  const hostEl = querySelectorDeep(root, p.host);
+  if (!(hostEl instanceof HTMLElement) || !hostEl.shadowRoot) return [];
+  const sr = hostEl.shadowRoot;
+  if (p.inner.startsWith(SHADOW_SELECTOR_PREFIX)) {
+    return querySelectorAllDeep(sr, p.inner);
+  }
+  try {
+    return Array.from(sr.querySelectorAll(p.inner));
+  } catch {
+    return [];
+  }
+}
+
 /** 从 shadowRoot 内向根回溯，生成可在 shadowRoot.querySelector 使用的路径 */
 export function pathWithinShadowRoot(el: Element, sr: ShadowRoot): string {
   const segments: string[] = [];

@@ -351,6 +351,28 @@
       return null;
     }
   }
+  function querySelectorAllDeep(root, selector) {
+    if (!selector.startsWith(SHADOW_SELECTOR_PREFIX)) {
+      try {
+        return Array.from(root.querySelectorAll(selector));
+      } catch {
+        return [];
+      }
+    }
+    const p = parseShadowSelector(selector);
+    if (!p) return [];
+    const hostEl = querySelectorDeep(root, p.host);
+    if (!(hostEl instanceof HTMLElement) || !hostEl.shadowRoot) return [];
+    const sr = hostEl.shadowRoot;
+    if (p.inner.startsWith(SHADOW_SELECTOR_PREFIX)) {
+      return querySelectorAllDeep(sr, p.inner);
+    }
+    try {
+      return Array.from(sr.querySelectorAll(p.inner));
+    } catch {
+      return [];
+    }
+  }
   function pathWithinShadowRoot(el, sr) {
     const segments = [];
     let cur = el;
@@ -806,18 +828,25 @@
     };
     if (selKey) {
       try {
-        const hit = querySelectorDeep(document, selKey);
-        if (hit instanceof HTMLElement && isFieldControlVisible(hit)) {
+        const hits = querySelectorAllDeep(document, selKey);
+        const passing = [];
+        for (const hit of hits) {
+          if (!(hit instanceof HTMLElement) || !isFieldControlVisible(hit)) continue;
           let ok = true;
+          let exact = false;
           if (label) {
             const cap = rowCaption(hit);
             const capT = cap.replace(/[*＊:：\s]/g, "").trim();
+            exact = capT === label;
             if (capT && !GENERIC_CAPTION_RE.test(capT) && !labelMatchesField(cap, label) && !dateRoleCaptionMatches(cap, compoundSegment)) {
               ok = false;
             }
           }
           if (ok && origin && distToOrigin(hit) > SELECTOR_DRIFT_TOLERANCE_PX) ok = false;
-          if (ok) return hit;
+          if (ok) passing.push({ el: hit, exact });
+        }
+        if (passing.length) {
+          return (passing.find((p) => p.exact) ?? passing[0]).el;
         }
       } catch {
       }
@@ -860,13 +889,24 @@
           }
         }
         const r = n.getBoundingClientRect();
-        cands.push({ el: n, top: r.top, left: r.left, dist: distToOrigin(n) });
+        cands.push({
+          el: n,
+          top: r.top,
+          left: r.left,
+          dist: distToOrigin(n),
+          exact: cap.replace(/[*＊:：\s]/g, "").trim() === label
+        });
       });
       scope.querySelectorAll("*").forEach((el) => {
         if (el instanceof HTMLElement && el.shadowRoot) walk(el.shadowRoot);
       });
     };
     walk(document);
+    if (!compoundSegment && cands.some((c) => c.exact) && cands.some((c) => !c.exact)) {
+      for (let i = cands.length - 1; i >= 0; i--) {
+        if (!cands[i].exact) cands.splice(i, 1);
+      }
+    }
     cands.sort((a, b) => a.top - b.top || a.left - b.left);
     if (!cands.length) return null;
     if (origin) {
@@ -1119,6 +1159,7 @@
       );
     }
     if ((a.prefilledValue ?? "").trim()) return true;
+    if (dateRoleOf(a)) return false;
     try {
       const matched = resolveAssignmentTarget(a);
       if (!matched) return false;
@@ -1446,13 +1487,30 @@
       subAssignments: null
     };
   }
+  function synthDateStartStep(a, subs) {
+    const v = (a.value ?? "").trim();
+    if (!v) return null;
+    if (!parseYearMonth(v) && !parseIsoLikeDate(v)) return null;
+    const roleOf = (s) => (s.targetRole || "").toLowerCase();
+    const hasEnd = subs.some((s) => roleOf(s) === "date_end" && (s.value || "").trim());
+    const hasStart = subs.some((s) => roleOf(s) === "date_start");
+    if (!hasEnd || hasStart) return null;
+    return {
+      ...a,
+      targetRole: "date_start",
+      compoundSegment: "date_start",
+      subAssignments: null
+    };
+  }
   function expandAssignmentSteps(a) {
     const subs = a.subAssignments;
     if (!subs?.length) return [a];
     const sorted = [...subs].sort(
       (x, y) => (SUB_TARGET_ROLE_ORDER[(x.targetRole || "").toLowerCase()] ?? 9) - (SUB_TARGET_ROLE_ORDER[(y.targetRole || "").toLowerCase()] ?? 9)
     );
-    return sorted.map((sub) => subToAssignment(a, sub));
+    const steps = sorted.map((sub) => subToAssignment(a, sub));
+    const startStep = synthDateStartStep(a, subs);
+    return startStep ? [startStep, ...steps] : steps;
   }
   var CASCADE_LABEL_RANK = [
     [/学校|school/i, 10],
@@ -1617,13 +1675,15 @@
     ".n-base-select-option",
     ".byted-select-option",
     ".ud-select-option",
+    ".ud__select-option",
     "[class*='select-option']",
     "[class*='select__option']",
     "[class*='select-item']",
+    "[class*='select__list__item']",
     "[class*='SelectItem']",
     "[class*='tree__node']"
   ].join(",");
-  var COMBOBOX_SHELL_SEL = '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="SelectTrigger"], [class*="select-trigger"]';
+  var COMBOBOX_SHELL_SEL = '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, .ud__select, [class*="SelectTrigger"], [class*="select-trigger"]';
   var CASCADER_SHELL_SEL = '.el-cascader, .ant-cascader, .semi-cascader, .arco-cascader, .n-cascader, .t-cascader, .mtd-cascader, [class*="cascader"], [class*="Cascader"]';
   function resolveAssignmentTarget(a) {
     return resolveVisibleFieldElement(
@@ -1689,6 +1749,7 @@
   }
   var educationCascadeMaxRank = 0;
   var educationCollegeSkipped = false;
+  var educationCascadePlanRanks = [];
   function resetAutofillCascadeState() {
     educationCascadeMaxRank = 0;
     educationCollegeSkipped = false;
@@ -1707,13 +1768,53 @@
       }
     }
     if (educationCollegeSkipped && rank >= 30) return true;
-    if (rank >= 30 && educationCascadeMaxRank < 20) return true;
-    if (rank >= 40 && educationCascadeMaxRank < 30) return true;
+    const maxRank = Math.max(educationCascadeMaxRank, educationCascadeDomMaxRank());
+    if (rank >= 30 && maxRank < 20 && educationCascadePlanRanks.includes(20))
+      return true;
+    if (rank >= 40 && maxRank < 30 && educationCascadePlanRanks.includes(30))
+      return true;
     return false;
   }
   function noteEducationCascadeSuccess(a) {
     if (!isEducationCascadeField(a)) return;
     educationCascadeMaxRank = Math.max(educationCascadeMaxRank, cascadeRank(a));
+  }
+  function formItemShowsCommittedValue(item) {
+    if (item.querySelector(`[${FILL_MARK}]`)) return true;
+    if (item instanceof HTMLInputElement || item instanceof HTMLTextAreaElement) {
+      if (normLabelText(item.value)) return true;
+    }
+    const ctrl = item.querySelector("input, textarea");
+    if ((ctrl instanceof HTMLInputElement || ctrl instanceof HTMLTextAreaElement) && normLabelText(ctrl.value)) {
+      return true;
+    }
+    const shell = item.querySelector(
+      '[class*="select__selector"], [class*="cascader"], [class*="Select"], [class*="picker-input"]'
+    );
+    if (shell) {
+      const t = normLabelText(shell.textContent || "");
+      if (t && !/请选择|请输入|搜索|select|search|placeholder/i.test(t)) return true;
+    }
+    return false;
+  }
+  function educationCascadeDomMaxRank() {
+    let max = 0;
+    const nodes = /* @__PURE__ */ new Set();
+    document.querySelectorAll("[data-form-field-id]").forEach((el) => nodes.add(el));
+    document.querySelectorAll("[data-form-field-i18n-name]").forEach((el) => nodes.add(el));
+    for (const node of nodes) {
+      const hay = `${node.getAttribute("data-form-field-id") || ""} ${node.getAttribute("data-form-field-i18n-name") || ""}`;
+      let rank = 0;
+      if (/school|学校/i.test(hay)) rank = 10;
+      else if (/college|department|faculty|学院|院系/i.test(hay)) rank = 20;
+      else if (/major|专业/i.test(hay)) rank = 30;
+      if (rank === 0) continue;
+      const item = node.closest(
+        '[class*="form-item"], [class*="FormItem"], [class*="formily-item"], [data-form-field-id]'
+      ) || node;
+      if (formItemShowsCommittedValue(item)) max = Math.max(max, rank);
+    }
+    return max;
   }
   function isComboboxShell(el) {
     if (!el) return false;
@@ -1841,7 +1942,8 @@
     ".t-date-picker",
     ".n-date-picker",
     '[class*="DatePicker"]',
-    '[class*="date-picker"]'
+    '[class*="date-picker"]',
+    '[class*="range-picker"]'
   ].join(",");
   var dateRangePeers = [];
   function dateRoleOf(a) {
@@ -1854,6 +1956,8 @@
     const out = [];
     const walk = (a) => {
       if (a.subAssignments?.length) {
+        const startStep = synthDateStartStep(a, a.subAssignments);
+        if (startStep) walk(startStep);
         for (const sub of a.subAssignments) walk(subToAssignment(a, sub));
         return;
       }
@@ -2178,6 +2282,124 @@
     } catch {
     }
   }
+  async function udMonthPanelNavToYear(panel, targetYear) {
+    for (let i = 0; i < 30; i++) {
+      const yearBtn = panel.querySelector(".ud__picker-panel-header-btn");
+      const cur = yearBtn ? Number((yearBtn.textContent || "").match(/(\d{4})/)?.[1]) : NaN;
+      if (!Number.isFinite(cur)) return false;
+      if (cur === targetYear) return true;
+      const icon = cur < targetYear ? "RightBoldOutlined" : "LeftBoldOutlined";
+      const btn = panel.querySelector(`button:has(svg[data-icon="${icon}"])`);
+      if (!(btn instanceof HTMLElement)) return false;
+      await humanClick(btn);
+      await sleep(180);
+    }
+    return false;
+  }
+  async function udMonthPanelClickMonth(panel, month) {
+    const labels = [`${String(month).padStart(2, "0")}月`, `${month}月`];
+    const cells = panel.querySelectorAll(".ud__picker-month-panel-cell");
+    for (const c of cells) {
+      if (!(c instanceof HTMLElement)) continue;
+      const t = (c.textContent || "").replace(/\s+/g, "");
+      if (labels.includes(t)) {
+        await humanClick(c);
+        await sleep(220);
+        return true;
+      }
+    }
+    return false;
+  }
+  function findUdMonthRangePanel() {
+    const panels = document.querySelectorAll(
+      ".throne-biz-date-range-picker-panel"
+    );
+    for (const p of panels) {
+      if (!(p instanceof HTMLElement)) continue;
+      if (p.getBoundingClientRect().height > 0) return p;
+    }
+    return null;
+  }
+  async function applyUdMonthRangePicker(a, shell, ctrl, ym) {
+    const inputs = Array.from(shell.querySelectorAll("input")).filter(
+      (i) => i instanceof HTMLInputElement
+    );
+    const startInput = inputs[0] ?? ctrl;
+    const endInput = inputs.length > 1 ? inputs[1] : null;
+    const myRole = dateRoleOf(a);
+    let startYm = myRole === "date_end" ? null : ym;
+    let endYm = myRole === "date_end" ? ym : null;
+    const peerRole = myRole === "date_end" ? "date_start" : "date_end";
+    const peer = dateRangePeers.find((p) => {
+      if (p.role !== peerRole) return false;
+      const el = resolveVisibleFieldElement(p.selector, p.labelText, p.role, p.clientFieldKey);
+      const peerCtrl = el ? resolveNativeFillElement(el) : null;
+      return peerCtrl instanceof HTMLInputElement && inputs.includes(peerCtrl);
+    });
+    if (peer) {
+      const pv = peer.value.trim();
+      const pParts = parseIsoLikeDate(pv);
+      const pYm = pParts ? { y: pParts.y, m: pParts.m } : parseYearMonth(pv);
+      if (pYm) {
+        if (peerRole === "date_start") startYm = startYm ?? pYm;
+        else endYm = endYm ?? pYm;
+      }
+    }
+    console.log(`[sa-dd] ud range ${a.labelText}=${a.value} role=${myRole} start=${startYm ? `${startYm.y}-${startYm.m}` : "-"} end=${endYm ? `${endYm.y}-${endYm.m}` : "-"}`);
+    const openVia = startYm ? startInput : endInput ?? ctrl;
+    try {
+      await humanClick(openVia);
+    } catch {
+    }
+    await sleep(400);
+    let panel = findUdMonthRangePanel();
+    if (!panel) {
+      try {
+        openVia.focus({ preventScroll: true });
+      } catch {
+      }
+      await sleep(500);
+      panel = findUdMonthRangePanel();
+    }
+    if (!panel) {
+      console.log(`[sa-dd] ud range panel not open ${a.labelText}`);
+      return false;
+    }
+    let ownOk = false;
+    if (startYm) {
+      if (!await udMonthPanelNavToYear(panel, startYm.y)) return false;
+      if (!await udMonthPanelClickMonth(panel, startYm.m)) return false;
+      ownOk = myRole !== "date_end";
+    }
+    if (endYm && endInput) {
+      await sleep(250);
+      try {
+        await humanClick(endInput);
+      } catch {
+      }
+      await sleep(350);
+      const p2 = findUdMonthRangePanel();
+      if (p2) {
+        if (await udMonthPanelNavToYear(p2, endYm.y)) {
+          if (await udMonthPanelClickMonth(p2, endYm.m)) {
+            if (myRole === "date_end") ownOk = true;
+          }
+        }
+      }
+    }
+    await sleep(300);
+    dismissDateOverlay();
+    if (startYm && inputValueLooksLikeYearMonth(startInput, startYm)) {
+      markFilled(startInput);
+      if (myRole !== "date_end") ownOk = true;
+    }
+    if (endYm && endInput && inputValueLooksLikeYearMonth(endInput, endYm)) {
+      markFilled(endInput);
+      if (myRole === "date_end") ownOk = true;
+    }
+    console.log(`[sa-dd] ud range done ${a.labelText} ownOk=${ownOk} startVal=${startInput.value} endVal=${endInput ? endInput.value : "-"}`);
+    return ownOk;
+  }
   async function applyDatePickerAssignment(a) {
     const val = (a.value ?? "").trim();
     if (!val) return false;
@@ -2191,13 +2413,25 @@
     }
     if (!ym && !parts) return applyOneAssignmentCore(a);
     const matched = resolveAssignmentTarget(a);
-    if (!matched) return false;
+    if (!matched) {
+      console.log(`[sa-dd] date target miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
+      return false;
+    }
     const ctrl = resolveNativeFillElement(matched);
-    if (!(ctrl instanceof HTMLInputElement)) return false;
+    if (!(ctrl instanceof HTMLInputElement)) {
+      console.log(`[sa-dd] date ctrl miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
+      return false;
+    }
     if (isFillMarked(ctrl)) {
       if (parts) return inputValueLooksLikeDate(ctrl, parts);
       if (ym) return inputValueLooksLikeYearMonth(ctrl, ym);
       return false;
+    }
+    if (ym) {
+      const udShell = ctrl.closest(".throne-biz-date-range-picker-wrapper");
+      if (udShell instanceof HTMLElement) {
+        return applyUdMonthRangePicker(a, udShell, ctrl, ym);
+      }
     }
     const pickerHost = ctrl.closest(DATE_PICKER_HOST_SEL) ?? ctrl;
     try {
@@ -2303,6 +2537,7 @@
       panel = findDatePanel();
     }
     if (!panel) {
+      console.log(`[sa-dd] date panel not found ${a.labelText}=${val}`);
       dismissDateOverlay();
       return false;
     }
@@ -2321,6 +2556,7 @@
     if (ym) {
       const navOk = await navigateDatePanelTo(panel, ym.y, ym.m);
       if (!navOk) {
+        console.log(`[sa-dd] date nav failed ${a.labelText}=${val} target=${ym.y}-${ym.m}`);
         dismissDateOverlay();
         return false;
       }
@@ -2427,19 +2663,35 @@
   function comboboxCommittedText(ctrl) {
     const mtd = mtdSelectCommittedText(ctrl);
     if (mtd !== null) return mtd;
-    const parts = [ctrl.value || ""];
     const host = ctrl.closest(COMBOBOX_SHELL_SEL);
     if (host instanceof HTMLElement) {
+      const parts = [];
       const selNode = host.querySelector(
         '.ant-select-selection-item, .semi-select-selection-text, .arco-select-view-value, .el-select__selected-item, .n-base-selection-label, .mtd-select-selection, [class*="selection-item"], [class*="select-view-value"], [class*="selected-item"]'
       );
-      if (selNode?.textContent) parts.unshift(selNode.textContent);
+      if (selNode?.textContent) parts.push(selNode.textContent);
       parts.push(host.textContent || "");
+      return parts.join(" ").replace(/\s+/g, " ").trim();
     }
-    return parts.join(" ").replace(/\s+/g, " ").trim();
+    return (ctrl.value || "").replace(/\s+/g, " ").trim();
   }
   function dropdownShowsExpected(ctrl, expected) {
-    if (mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
+    const hasShell = !!ctrl.closest(COMBOBOX_SHELL_SEL);
+    if (!hasShell && mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
+    const udShell = ctrl.closest(".ud__select");
+    if (udShell && !ctrl.closest('[class*="select__selector"]')) {
+      const popupOpen = /dropdown-open/.test(String(udShell.className)) || Array.from(document.querySelectorAll(".ud__select__dropdown")).some(
+        (d) => d instanceof HTMLElement && d.getBoundingClientRect().height > 0
+      );
+      if (!popupOpen) {
+        const typed = normLabelText(ctrl.value || "");
+        if (typed) {
+          for (const v of expandValueVariants(expected)) {
+            if (v && typed === v) return true;
+          }
+        }
+      }
+    }
     const shown = normLabelText(comboboxCommittedText(ctrl));
     if (!shown) return false;
     for (const v of expandValueVariants(expected)) {
@@ -2449,13 +2701,22 @@
     }
     return false;
   }
-  async function waitForDropdownCommitted(ctrl, expected, timeoutMs = 2800) {
+  async function waitForDropdownCommitted(ctrl, expected, timeoutMs = 2800, refresh) {
     const start = Date.now();
+    let c = ctrl;
     while (Date.now() - start < timeoutMs) {
-      if (dropdownShowsExpected(ctrl, expected) && !fieldRowHasError(ctrl)) return true;
+      if (!c.isConnected && refresh) {
+        const fresh = refresh();
+        if (fresh) c = fresh;
+      }
+      if (dropdownShowsExpected(c, expected) && !fieldRowHasError(c)) return true;
       await sleep(100);
     }
-    return dropdownShowsExpected(ctrl, expected) && !fieldRowHasError(ctrl);
+    if (!c.isConnected && refresh) {
+      const fresh = refresh();
+      if (fresh) c = fresh;
+    }
+    return dropdownShowsExpected(c, expected) && !fieldRowHasError(c);
   }
   function collectVisibleOptionsInContainer(container) {
     const hits = [];
@@ -2524,9 +2785,11 @@
         r.querySelectorAll(DROPDOWN_POPUP_SEL).forEach((n) => {
           if (n instanceof HTMLElement) {
             const st = window.getComputedStyle(n);
-            if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0) {
-              popups.push(n);
-            }
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
+              return;
+            const rect = n.getBoundingClientRect();
+            if (rect.height < 8 || rect.width < 8) return;
+            popups.push(n);
           }
         });
       } catch {
@@ -2564,11 +2827,22 @@
       const st = window.getComputedStyle(o);
       if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
         return false;
+      const pop = o.closest(DROPDOWN_POPUP_SEL);
+      if (pop) {
+        const pr = pop.getBoundingClientRect();
+        if (pr.height < 8 || pr.width < 8) return false;
+      }
       const t = normLabelText(o.textContent || "");
       return t.length > 0 && t.length <= 120;
     });
   }
   function optionText(el) {
+    if (/tree.?node/i.test(String(el.className || ""))) {
+      const own = el.querySelector(
+        ':scope > [class*="node__label"], :scope > [class*="node-label"], :scope > [class*="tree-node-label"]'
+      );
+      if (own) return normLabelText(own.textContent || "");
+    }
     return normLabelText(el.textContent || "");
   }
   function stripParens(s) {
@@ -3054,8 +3328,10 @@
     const start = Date.now();
     let lastSig = "";
     let stablePolls = 0;
+    let lastOptCount = -1;
     while (Date.now() - start < timeoutMs) {
       const opts = collectVisibleOptions(ctrl);
+      lastOptCount = opts.length;
       const pick = pickBestOption(opts, target, samples);
       if (pick) return pick;
       if (opts.length > 0) {
@@ -3077,7 +3353,11 @@
       }
       await sleep(120);
     }
-    return pickBestOption(collectVisibleOptions(ctrl), target, samples);
+    const finalOpts = collectVisibleOptions(ctrl);
+    console.log(
+      `[sa-dd] pick timeout target=${target} opts=${finalOpts.length}/${lastOptCount} samples=${finalOpts.slice(0, 5).map((o) => optionText(o)).join("|")}`
+    );
+    return pickBestOption(finalOpts, target, samples);
   }
   async function confirmDropdownSelection(ctrl) {
     pressKeyOn(ctrl, "Enter", "Enter");
@@ -3099,6 +3379,177 @@
       return false;
     }
   }
+  async function clickUdOptionItem(el) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const fire = (ty) => {
+      const base = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: cx,
+        clientY: cy,
+        button: 0
+      };
+      el.dispatchEvent(
+        ty.startsWith("pointer") ? new PointerEvent(ty, { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true }) : new MouseEvent(ty, base)
+      );
+    };
+    fire("pointerover");
+    fire("mouseover");
+    await sleep(120);
+    fire("pointerdown");
+    fire("mousedown");
+    await sleep(80);
+    fire("pointerup");
+    fire("mouseup");
+    fire("click");
+  }
+  async function applyUdSingleSelectFast(a, hostEl, ctrl, val, verifyCommitted) {
+    pressKeyOn(ctrl, "Escape", "Escape");
+    try {
+      ctrl.blur();
+    } catch {
+    }
+    const anyUdDropdownVisible = () => Array.from(document.querySelectorAll(".ud__select__dropdown")).some((d) => {
+      const r = d.getBoundingClientRect();
+      return r.height >= 8 && r.width >= 8;
+    });
+    const closeAllUdDropdowns = async () => {
+      const ae = document.activeElement;
+      if (ae instanceof HTMLElement && ae !== ctrl && !hostEl.contains(ae)) {
+        pressKeyOn(ae, "Escape", "Escape");
+        try {
+          ae.blur();
+        } catch {
+        }
+      }
+      let tClose = Date.now();
+      while (anyUdDropdownVisible() && Date.now() - tClose < 600) await sleep(100);
+      if (anyUdDropdownVisible()) {
+        for (const ty of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+          document.documentElement.dispatchEvent(
+            ty.startsWith("pointer") ? new PointerEvent(ty, { bubbles: true, cancelable: true, view: window }) : new MouseEvent(ty, { bubbles: true, cancelable: true, view: window })
+          );
+        }
+        tClose = Date.now();
+        while (anyUdDropdownVisible() && Date.now() - tClose < 600) await sleep(100);
+      }
+    };
+    await closeAllUdDropdowns();
+    await sleep(200);
+    const selectorEl = hostEl.querySelector('[class*="select__selector"]') ?? hostEl;
+    const hostRect = () => hostEl.getBoundingClientRect();
+    const nearestVisibleDropdown = () => {
+      const hr = hostRect();
+      const cx = hr.left + hr.width / 2;
+      const cy = hr.top + hr.height / 2;
+      let best = null;
+      let bestDist = Infinity;
+      for (const d of Array.from(
+        document.querySelectorAll(".ud__select__dropdown")
+      )) {
+        const r = d.getBoundingClientRect();
+        if (r.height < 8 || r.width < 8) continue;
+        const dx = r.left + r.width / 2 - cx;
+        const dy = r.top + r.height / 2 - cy;
+        const dist = dx * dx + dy * dy;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = d;
+        }
+      }
+      return best;
+    };
+    let dd = null;
+    let opts = [];
+    let pick = null;
+    let ddDiag = "";
+    for (let round = 0; round < 2 && !pick; round++) {
+      if (round > 0) {
+        console.log(`[sa-dd] ud fast ${a.labelText}=${val} round2, wrong-dd suspects: [${opts.map((o) => normLabelText(o.textContent || "").slice(0, 8)).join("|")}] ${ddDiag}`);
+        await closeAllUdDropdowns();
+        await sleep(150);
+      }
+      dd = null;
+      for (let i = 0; i < 3 && !dd; i++) {
+        const preVisible = /* @__PURE__ */ new Set();
+        for (const d of Array.from(
+          document.querySelectorAll(".ud__select__dropdown")
+        )) {
+          const r = d.getBoundingClientRect();
+          if (r.height >= 8 && r.width >= 8) preVisible.add(d);
+        }
+        await humanClick(selectorEl);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 1200) {
+          await sleep(120);
+          const near = nearestVisibleDropdown();
+          dd = near && !preVisible.has(near) ? near : null;
+          if (dd) break;
+        }
+        if (!dd) {
+          dd = nearestVisibleDropdown();
+          if (dd) ddDiag = `ddStale attempt=${i}`;
+        } else {
+          ddDiag = `ddNew attempt=${i}`;
+        }
+      }
+      if (!dd) {
+        console.log(`[sa-dd] ud fast ${a.labelText}=${val} dropdown not open`);
+        return "no_dropdown";
+      }
+      if (dd) {
+        const hr = hostRect();
+        const dr = dd.getBoundingClientRect();
+        ddDiag += ` ddPos=${Math.round(dr.top - hr.bottom)}px`;
+      }
+      opts = Array.from(
+        dd.querySelectorAll(".ud__select__list__item")
+      ).filter((o) => normLabelText(o.textContent || "").length > 0);
+      pick = pickBestOption(opts, val, a.optionLabelsSample);
+    }
+    if (!pick) {
+      console.log(`[sa-dd] ud fast ${a.labelText}=${val} no option in ${opts.length}: [${opts.map((o) => normLabelText(o.textContent || "").slice(0, 8)).join("|")}] ${ddDiag}`);
+      pressKeyOn(ctrl, "Escape", "Escape");
+      return "no_match";
+    }
+    if (pick.classList.contains("ud__select__list__item-selected")) {
+      pressKeyOn(ctrl, "Escape", "Escape");
+      markFilled(ctrl);
+      console.log(`[sa-dd] ud fast ${a.labelText}=${val} already selected`);
+      return "ok";
+    }
+    await clickUdOptionItem(pick);
+    await sleep(250);
+    const pickText = normLabelText(pick.textContent || "");
+    const udSelected = () => {
+      const inDd = pick.closest(".ud__select__dropdown") ?? dd;
+      const items = Array.from(
+        (inDd ?? dd).querySelectorAll(".ud__select__list__item")
+      );
+      return items.some(
+        (o) => normLabelText(o.textContent || "") === pickText && o.classList.contains("ud__select__list__item-selected")
+      );
+    };
+    const t1 = Date.now();
+    let ok = false;
+    while (Date.now() - t1 < 900) {
+      if (udSelected()) {
+        ok = true;
+        break;
+      }
+      await sleep(120);
+    }
+    if (ok || await verifyCommitted(val, 600)) {
+      markFilled(ctrl);
+      console.log(`[sa-dd] ud fast ${a.labelText}=${val} OK (selectedCls=${ok})`);
+      return "ok";
+    }
+    console.log(`[sa-dd] ud fast ${a.labelText}=${val} click no commit`);
+    return "no_dropdown";
+  }
   async function applyDropdownAssignment(a) {
     const val = (a.value ?? "").trim();
     if (!val) return tryFillByLabelText(a.labelText, val);
@@ -3110,7 +3561,7 @@
       return tryFillByLabelText(a.labelText, val);
     }
     if (!matched) return tryFillByLabelText(a.labelText, val);
-    const ctrl = resolveNativeFillElement(matched);
+    let ctrl = resolveNativeFillElement(matched);
     if (!(ctrl instanceof HTMLInputElement)) {
       return applyOneAssignmentCore({ ...a, interactionMode: null });
     }
@@ -3122,7 +3573,11 @@
         return tryFillByLabelText(a.labelText, val);
       }
     }
-    const hostEl = ctrl.closest(COMBOBOX_SHELL_SEL) ?? (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
+    if (!isFillMarked(ctrl) && dropdownShowsExpected(ctrl, val) && !fieldRowHasError(ctrl)) {
+      markFilled(ctrl);
+      return true;
+    }
+    let hostEl = ctrl.closest(COMBOBOX_SHELL_SEL) ?? (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
     if (ctrl.disabled || hostEl instanceof HTMLElement && hostEl.classList.contains("mtd-select-disabled")) {
       if (dropdownShowsExpected(ctrl, val)) {
         markFilled(ctrl);
@@ -3133,11 +3588,42 @@
     const mode = (a.interactionMode || "").toLowerCase();
     const fixedSelect = mode === "single_select" || mode === "composite_left_select" || ctrl.readOnly && !!hostEl;
     const isMtdSelect = mtdSelectCommittedText(ctrl) !== null;
+    const refreshCtrl = () => {
+      try {
+        const m = resolveAssignmentTarget(a);
+        const fc = m ? resolveNativeFillElement(m) : null;
+        return fc instanceof HTMLInputElement ? fc : null;
+      } catch {
+        return null;
+      }
+    };
+    const reresolveIfDetached = () => {
+      const hostDead = hostEl instanceof HTMLElement && !hostEl.isConnected;
+      if (ctrl.isConnected && !hostDead) return;
+      const fresh = refreshCtrl();
+      if (!fresh || fresh === ctrl) return;
+      console.log(`[sa-dd] reresolve ${a.labelText}: ctrl/host detached, refreshed`);
+      ctrl = fresh;
+      hostEl = ctrl.closest(COMBOBOX_SHELL_SEL) ?? (hostEl instanceof HTMLElement && hostEl.isConnected ? hostEl : null);
+    };
+    const openHost = async () => {
+      reresolveIfDetached();
+      await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    };
     const verifyCommitted = async (target, ms) => {
-      if (await waitForDropdownCommitted(ctrl, target, ms)) return true;
+      if (await waitForDropdownCommitted(ctrl, target, ms, refreshCtrl)) return true;
       if (isMtdSelect) {
         forceCloseMtdSelectPopups();
-        return waitForDropdownCommitted(ctrl, target, 500);
+        return waitForDropdownCommitted(ctrl, target, 500, refreshCtrl);
+      }
+      if (ctrl.closest(".ud__select")) {
+        pressKeyOn(ctrl, "Escape", "Escape");
+        try {
+          ctrl.blur();
+        } catch {
+        }
+        await sleep(250);
+        return waitForDropdownCommitted(ctrl, target, 600, refreshCtrl);
       }
       return false;
     };
@@ -3156,12 +3642,25 @@
       let waitMs = waitCapMs ?? 2600;
       if (isDropdownLoading()) waitMs = waitCapMs ? Math.max(waitCapMs, 2e3) : 4e3;
       const pick = await waitAndPickOption(val, a.optionLabelsSample, waitMs, ctrl);
-      if (!pick || !pick.isConnected) return false;
+      if (!pick || !pick.isConnected) {
+        console.log(`[sa-dd] ${a.labelText}=${val} no pick`);
+        return false;
+      }
+      const pickDd = pick.closest(DROPDOWN_POPUP_SEL);
+      const pickR = pickDd ? pickDd.getBoundingClientRect() : null;
+      console.log(`[sa-dd] pick ${a.labelText}: optCls=${String(pick.className || "").slice(0, 45)} ddH=${pickR ? Math.round(pickR.height) : "-"} ddVis=${pickR ? pickR.height > 8 : "-"}`);
       await humanClick(pick);
       await sleep(160);
+      console.log(`[sa-dd] post-click ${a.labelText}: shown=${comboboxCommittedText(refreshCtrl() ?? ctrl).slice(0, 30)} ddOpen=${!!pick.closest(DROPDOWN_POPUP_SEL) && pick.closest(DROPDOWN_POPUP_SEL).getBoundingClientRect().height > 8}`);
       if (!await verifyCommitted(val, 800)) {
+        const ddNow = pick.closest(DROPDOWN_POPUP_SEL);
+        console.log(`[sa-dd] ${a.labelText}=${val} click no commit, enter fallback; ctrlLive=${ctrl.isConnected} pickLive=${pick.isConnected} ddH=${ddNow ? Math.round(ddNow.getBoundingClientRect().height) : "-"} shown=${comboboxCommittedText(ctrl).slice(0, 30)}`);
         await confirmSelection();
-        if (!await verifyCommitted(val, 900)) return false;
+        if (!await verifyCommitted(val, 900)) {
+          const live = refreshCtrl();
+          console.log(`[sa-dd] ${a.labelText}=${val} enter no commit; refresh=${!!live} shown=${live ? comboboxCommittedText(live).slice(0, 30) : "-"}`);
+          return false;
+        }
       }
       markFilled(ctrl);
       dismissDateOverlay();
@@ -3172,8 +3671,93 @@
     const sampleHasMatch = sampleList.some(
       (s) => scoreOptionLabel(String(s), val) >= 80
     );
+    console.log(`[sa-dd] begin ${a.labelText}=${val} mode=${mode} fixed=${fixedSelect} shell=${!!hostEl} sample=${sampleList.length}/${sampleHasMatch} cap=${rowCaption(ctrl).replace(/\s+/g, "").slice(0, 14)}`);
+    if (fixedSelect && ctrl.closest(".ud__select") && hostEl instanceof HTMLElement) {
+      const udRes = await applyUdSingleSelectFast(a, hostEl, ctrl, val, verifyCommitted);
+      if (udRes === "ok") return true;
+      if (udRes === "no_match" && !/竞赛|证书|比赛|奖项|名称|award|certificate|competition|prize/i.test(
+        `${a.labelText || ""} ${a.i18nLabel || ""}`
+      )) {
+        console.log(`[sa-dd] ud fixed ${a.labelText}=${val} 选项名录无此值，快速失败`);
+        return false;
+      }
+    }
+    const multiParts = val.split(/[、，,；;|/]/).map((s) => s.trim()).filter((s) => s.length >= 2);
+    const maybeMulti = multiParts.length > 1 || /城市|地点|意向|city|location/i.test(`${a.labelText || ""} ${a.i18nLabel || ""}`);
+    if (maybeMulti && multiParts.length >= 1 && hostEl instanceof HTMLElement) {
+      dismissDateOverlay();
+      await openHost();
+      await sleep(350);
+      const dd = (() => {
+        const hr = hostEl.getBoundingClientRect();
+        const cx = hr.left + hr.width / 2;
+        const cy = hr.top + hr.height / 2;
+        let best = null;
+        let bestDist = Infinity;
+        for (const d of Array.from(
+          document.querySelectorAll(".ud__select__dropdown")
+        )) {
+          const r = d.getBoundingClientRect();
+          if (r.height < 8 || r.width < 8) continue;
+          const dist = (r.left + r.width / 2 - cx) ** 2 + (r.top + r.height / 2 - cy) ** 2;
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = d;
+          }
+        }
+        return best;
+      })();
+      const isMultiPop = !!(dd && dd.querySelector('[class*="checkbox"], [class*="tree__node"], [class*="tree-node"]'));
+      if (isMultiPop) {
+        console.log(`[sa-dd] multi parts ${a.labelText}=${val} → ${multiParts.join("+")}`);
+        const committedCovers = (part) => {
+          const c = refreshCtrl() ?? ctrl;
+          if (normLabelText(comboboxCommittedText(c)).includes(normLabelText(part)))
+            return true;
+          const np = normLabelText(part);
+          return Array.from(document.querySelectorAll(".ud__tree__node")).some(
+            (n) => {
+              if (normLabelText(n.textContent || "") !== np) return false;
+              const box = n.querySelector("input[type=checkbox]");
+              return !!box && (box.checked || box.getAttribute("aria-checked") === "true");
+            }
+          );
+        };
+        for (const part of multiParts) {
+          if (committedCovers(part)) continue;
+          dismissDateOverlay();
+          await openHost();
+          const tgt = resolveTypeTarget();
+          const sig0 = optionListSignature(tgt);
+          typeInto(part);
+          await waitOptionListSettled(sig0, 800, tgt);
+          const pick = await waitAndPickOption(part, a.optionLabelsSample, 2600, ctrl);
+          if (pick && pick.isConnected) {
+            await humanClick(pick);
+            await sleep(250);
+          } else {
+            console.log(`[sa-dd] multi part no pick: ${part}`);
+          }
+          typeInto("");
+          await sleep(150);
+        }
+        pressKeyOn(resolveTypeTarget(), "Escape", "Escape");
+        try {
+          ctrl.blur();
+        } catch {
+        }
+        await sleep(300);
+        if (multiParts.every((p) => committedCovers(p))) {
+          markFilled(ctrl);
+          dismissDateOverlay();
+          return true;
+        }
+        console.log(`[sa-dd] multi parts FAIL ${a.labelText} shown=${comboboxCommittedText(refreshCtrl() ?? ctrl).slice(0, 40)}`);
+        return false;
+      }
+    }
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     if (fixedSelect) {
       if (await tryPickAndConfirm()) return true;
     } else if (sampleHasMatch) {
@@ -3182,12 +3766,12 @@
       if (await tryPickAndConfirm(700)) return true;
     }
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     await typeSearchPrefixes(resolveTypeTarget, val, false);
     if (await tryPickAndConfirm()) return true;
     await sleep(220);
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     if (val.length > 2) {
       const tgt3 = resolveTypeTarget();
       const sigBefore3 = optionListSignature(tgt3);
@@ -3197,7 +3781,7 @@
     if (await tryPickAndConfirm()) return true;
     await sleep(220);
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     typeInto("");
     pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
     await sleep(300);
@@ -3207,7 +3791,7 @@
       const fb = fbVal.trim();
       if (!fb) continue;
       dismissDateOverlay();
-      await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+      await openHost();
       const tgtFb = resolveTypeTarget();
       const sigBeforeFb = optionListSignature(tgtFb);
       typeInto(fb);
@@ -3232,7 +3816,7 @@
         }
       }
       dismissDateOverlay();
-      await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+      await openHost();
       if (fb.length > 2) {
         const tgtFb2 = resolveTypeTarget();
         const sigBeforeFb2 = optionListSignature(tgtFb2);
@@ -3259,6 +3843,41 @@
         }
       }
     }
+    if (/竞赛|证书|比赛|奖项|名称|award|certificate|competition|prize/i.test(
+      `${a.labelText || ""} ${a.i18nLabel || ""}`
+    )) {
+      const typeTgt0 = hostEl instanceof HTMLElement ? hostEl.querySelector("input:not([readonly])") : null;
+      if (typeTgt0 && typeTgt0.value) {
+        setInputValue(typeTgt0, "");
+        typeTgt0.dispatchEvent(new Event("input", { bubbles: true }));
+        await sleep(250);
+      }
+      dismissDateOverlay();
+      await openHost();
+      await sleep(300);
+      let opts = collectVisibleOptions(ctrl);
+      if (opts.length === 0) {
+        pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
+        await sleep(600);
+        opts = collectVisibleOptions(ctrl);
+      }
+      const other = opts.find(
+        (o) => /^(其他|其它|other)$/i.test(optionText(o).replace(/[（(].*$/, "").trim())
+      );
+      if (other && other.isConnected) {
+        console.log(`[sa-dd] ${a.labelText}=${val} 无匹配选项，兜底选「${optionText(other)}」`);
+        const isUdItem = other.classList.contains("ud__select__list__item");
+        if (isUdItem && other instanceof HTMLElement) await clickUdOptionItem(other);
+        else await humanClick(other);
+        await sleep(250);
+        const udCommitted = isUdItem ? other.classList.contains("ud__select__list__item-selected") : false;
+        if (udCommitted || await verifyCommitted(optionText(other), 900)) {
+          markFilled(ctrl);
+          dismissDateOverlay();
+          return true;
+        }
+      }
+    }
     setInputValue(ctrl, val);
     const committed = hostEl ? await verifyCommitted(val, 1600) : await waitForFieldCommitted(ctrl, val, 1600);
     if (committed) {
@@ -3275,6 +3894,8 @@
       markFilled(ctrl);
       return true;
     }
+    const liveEnd = refreshCtrl();
+    console.log(`[sa-dd] FAIL ${a.labelText}=${val} ctrlLive=${ctrl.isConnected} refresh=${!!liveEnd} shown=${(liveEnd ? comboboxCommittedText(liveEnd) : comboboxCommittedText(ctrl)).slice(0, 40)}`);
     return false;
   }
   async function applyMultiSelectAssignment(a) {
@@ -3430,7 +4051,16 @@
       pressKeyOn(ctrl, "Escape", "Escape");
       await sleep(100);
     }
-    if (await waitForDropdownCommitted(ctrl, leaf, 1500)) {
+    const refreshCtrl = () => {
+      try {
+        const m = resolveAssignmentTarget(a);
+        const fc = m ? resolveNativeFillElement(m) : null;
+        return fc instanceof HTMLInputElement ? fc : null;
+      } catch {
+        return null;
+      }
+    };
+    if (await waitForDropdownCommitted(ctrl, leaf, 1500, refreshCtrl)) {
       markFilled(ctrl);
       return true;
     }
@@ -3464,13 +4094,10 @@
     if (shouldSkipEducationCascade(a)) return false;
     a = enrichAssignmentInteractionMode(a);
     if (a.subAssignments?.length) {
-      const sortedSubs = [...a.subAssignments].sort(
-        (x, y) => (SUB_TARGET_ROLE_ORDER[(x.targetRole || "").toLowerCase()] ?? 9) - (SUB_TARGET_ROLE_ORDER[(y.targetRole || "").toLowerCase()] ?? 9)
-      );
+      const steps = expandAssignmentSteps(a);
       let any = false;
       let failed = 0;
-      for (const sub of sortedSubs) {
-        const subA = subToAssignment(a, sub);
+      for (const subA of steps) {
         if (await applyOneAssignmentAsync(subA)) any = true;
         else if (!isPrefilledSkip(subA) && !shouldSkipAssignment(subA) && !shouldSkipEducationCascade(subA))
           failed++;

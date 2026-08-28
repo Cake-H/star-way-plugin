@@ -13,7 +13,7 @@ import type {
   PluginFieldFeedbackItem,
   PluginSubAssignmentDto,
 } from "../shared/pluginTypes";
-import { resolveVisibleFieldElement } from "./formModule";
+import { resolveVisibleFieldElement, rowCaption } from "./formModule";
 import { querySelectorDeep } from "../shared/shadowSelect";
 import { waitForCondition, waitForDomStable } from "../shared/domStable";
 
@@ -272,6 +272,10 @@ function isPrefilledSkip(a: PluginFieldAssignmentDto): boolean {
     );
   }
   if ((a.prefilledValue ?? "").trim()) return true;
+  // 日期区间半区（date_start/date_end）：是否已填交由日期路径自查（标记复核 +
+  // 输入值比对）。此处若按「控件已有值」跳过，会先填开始半区后把结束半区误判
+  // 为已填（区间两个输入共享外壳/快照值）→ 结束值永远丢失。
+  if (dateRoleOf(a)) return false;
   try {
     const matched = resolveAssignmentTarget(a);
     if (!matched) return false;
@@ -707,6 +711,30 @@ function subToAssignment(
 }
 
 /**
+ * 日期区间的后端约定：开始值放在主 value、结束值放在 sub(targetRole=date_end)。
+ * 而「含 subAssignments 时只写子项」会把主 value 丢弃 —— 当 sub 里有 date_end
+ * 却没有 date_start 时，把主 value 补成一条 date_start 步骤（排在最前）。
+ */
+function synthDateStartStep(
+  a: PluginFieldAssignmentDto,
+  subs: PluginSubAssignmentDto[]
+): PluginFieldAssignmentDto | null {
+  const v = (a.value ?? "").trim();
+  if (!v) return null;
+  if (!parseYearMonth(v) && !parseIsoLikeDate(v)) return null;
+  const roleOf = (s: PluginSubAssignmentDto) => (s.targetRole || "").toLowerCase();
+  const hasEnd = subs.some((s) => roleOf(s) === "date_end" && (s.value || "").trim());
+  const hasStart = subs.some((s) => roleOf(s) === "date_start");
+  if (!hasEnd || hasStart) return null;
+  return {
+    ...a,
+    targetRole: "date_start",
+    compoundSegment: "date_start",
+    subAssignments: null,
+  };
+}
+
+/**
  * 渐进填表：含 subAssignments 时拆成多条，便于逐步高亮、滚动到真实子控件。
  */
 export function expandAssignmentSteps(a: PluginFieldAssignmentDto): PluginFieldAssignmentDto[] {
@@ -717,7 +745,9 @@ export function expandAssignmentSteps(a: PluginFieldAssignmentDto): PluginFieldA
       (SUB_TARGET_ROLE_ORDER[(x.targetRole || "").toLowerCase()] ?? 9) -
       (SUB_TARGET_ROLE_ORDER[(y.targetRole || "").toLowerCase()] ?? 9)
   );
-  return sorted.map((sub) => subToAssignment(a, sub));
+  const steps = sorted.map((sub) => subToAssignment(a, sub));
+  const startStep = synthDateStartStep(a, subs);
+  return startStep ? [startStep, ...steps] : steps;
 }
 
 /** 同 order 时按网申常见级联顺序：学校 → 学院 → 专业 → 学历 … */
@@ -909,15 +939,17 @@ const TYPEAHEAD_OPTION_SEL = [
   ".n-base-select-option",
   ".byted-select-option",
   ".ud-select-option",
+  ".ud__select-option",
   "[class*='select-option']",
   "[class*='select__option']",
   "[class*='select-item']",
+  "[class*='select__list__item']",
   "[class*='SelectItem']",
   "[class*='tree__node']",
 ].join(",");
 
 const COMBOBOX_SHELL_SEL =
-  '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="SelectTrigger"], [class*="select-trigger"]';
+  '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, .ud__select, [class*="SelectTrigger"], [class*="select-trigger"]';
 
 /** 级联选择器外壳（Element/Ant/Semi/Arco/Naive/TDesign cascader） */
 const CASCADER_SHELL_SEL =
@@ -998,6 +1030,30 @@ function expandValueVariants(target: string): string[] {
 /** 教育级联：学院未填则跳过专业/学历 */
 let educationCascadeMaxRank = 0;
 let educationCollegeSkipped = false;
+/** 本批计划里出现的教育级联层级（由 content 驱动方在派发前注入） */
+let educationCascadePlanRanks: number[] = [];
+
+/** 计算一批 assignment 覆盖的教育级联层级（10 学校/20 学院/30 专业/40 学历） */
+export function educationCascadeRanksOfPlan(
+  list: PluginFieldAssignmentDto[]
+): number[] {
+  const ranks = new Set<number>();
+  const walk = (a: PluginFieldAssignmentDto): void => {
+    if (isEducationCascadeField(a)) {
+      const r = cascadeRank(a);
+      if (r < 9000) ranks.add(r);
+    }
+    a.subAssignments?.forEach((s) =>
+      walk({ ...a, ...s, subAssignments: undefined } as PluginFieldAssignmentDto)
+    );
+  };
+  list.forEach(walk);
+  return [...ranks];
+}
+
+export function setEducationCascadePlanRanks(ranks: number[]): void {
+  educationCascadePlanRanks = ranks;
+}
 
 export function resetAutofillCascadeState(): void {
   educationCascadeMaxRank = 0;
@@ -1019,14 +1075,78 @@ function shouldSkipEducationCascade(a: PluginFieldAssignmentDto): boolean {
     }
   }
   if (educationCollegeSkipped && rank >= 30) return true;
-  if (rank >= 30 && educationCascadeMaxRank < 20) return true;
-  if (rank >= 40 && educationCascadeMaxRank < 30) return true;
+  const maxRank = Math.max(educationCascadeMaxRank, educationCascadeDomMaxRank());
+  // 只等「本批计划里真实存在」的上游层级：字节教育卡有学院字段但后端不下发
+  // 学院数据，若按计划外字段阻塞，专业/学历会被永远静默跳过
+  if (rank >= 30 && maxRank < 20 && educationCascadePlanRanks.includes(20))
+    return true;
+  if (rank >= 40 && maxRank < 30 && educationCascadePlanRanks.includes(30))
+    return true;
   return false;
 }
 
 function noteEducationCascadeSuccess(a: PluginFieldAssignmentDto): void {
   if (!isEducationCascadeField(a)) return;
   educationCascadeMaxRank = Math.max(educationCascadeMaxRank, cascadeRank(a));
+}
+
+/** 表单项容器是否已有提交值（填充标记 / 控件值 / 下拉外壳已选文案，排除占位符） */
+function formItemShowsCommittedValue(item: HTMLElement): boolean {
+  if (item.querySelector(`[${FILL_MARK}]`)) return true;
+  if (
+    item instanceof HTMLInputElement ||
+    item instanceof HTMLTextAreaElement
+  ) {
+    if (normLabelText(item.value)) return true;
+  }
+  const ctrl = item.querySelector("input, textarea");
+  if (
+    (ctrl instanceof HTMLInputElement ||
+      ctrl instanceof HTMLTextAreaElement) &&
+    normLabelText(ctrl.value)
+  ) {
+    return true;
+  }
+  const shell = item.querySelector(
+    '[class*="select__selector"], [class*="cascader"], [class*="Select"], [class*="picker-input"]'
+  );
+  if (shell) {
+    const t = normLabelText(shell.textContent || "");
+    if (t && !/请选择|请输入|搜索|select|search|placeholder/i.test(t)) return true;
+  }
+  return false;
+}
+
+/**
+ * 从页面既有值重建教育级联进度：重试/续填批次只含失败字段时，
+ * 学校/学院/专业虽已填好但不在本批，maxRank 会被重置为 0，导致学历等下游字段被误跳。
+ * 这里直接从 DOM 状态恢复前置层级。
+ */
+function educationCascadeDomMaxRank(): number {
+  let max = 0;
+  const nodes = new Set<HTMLElement>();
+  document
+    .querySelectorAll<HTMLElement>("[data-form-field-id]")
+    .forEach((el) => nodes.add(el));
+  document
+    .querySelectorAll<HTMLElement>("[data-form-field-i18n-name]")
+    .forEach((el) => nodes.add(el));
+  for (const node of nodes) {
+    const hay = `${node.getAttribute("data-form-field-id") || ""} ${
+      node.getAttribute("data-form-field-i18n-name") || ""
+    }`;
+    let rank = 0;
+    if (/school|学校/i.test(hay)) rank = 10;
+    else if (/college|department|faculty|学院|院系/i.test(hay)) rank = 20;
+    else if (/major|专业/i.test(hay)) rank = 30;
+    if (rank === 0) continue;
+    const item =
+      (node.closest(
+        '[class*="form-item"], [class*="FormItem"], [class*="formily-item"], [data-form-field-id]'
+      ) as HTMLElement | null) || node;
+    if (formItemShowsCommittedValue(item)) max = Math.max(max, rank);
+  }
+  return max;
 }
 
 function isComboboxShell(el: Element | null): boolean {
@@ -1177,6 +1297,7 @@ const DATE_PICKER_HOST_SEL = [
   ".n-date-picker",
   '[class*="DatePicker"]',
   '[class*="date-picker"]',
+  '[class*="range-picker"]',
 ].join(",");
 
 // ================= 日期区间配对（targetRole=date_start/date_end） =================
@@ -1211,6 +1332,9 @@ function setDateRangePeersFromBatch(assignments: PluginFieldAssignmentDto[]): vo
   const out: DateRangePeer[] = [];
   const walk = (a: PluginFieldAssignmentDto): void => {
     if (a.subAssignments?.length) {
+      // 主 value 是区间开始值（后端约定）：也登记为 date_start 半区
+      const startStep = synthDateStartStep(a, a.subAssignments);
+      if (startStep) walk(startStep);
       for (const sub of a.subAssignments) walk(subToAssignment(a, sub));
       return;
     }
@@ -1596,6 +1720,153 @@ async function tryCompleteDateRangePeer(
   }
 }
 
+// ================= 字节 throne/ud 月份区间面板 =================
+
+/**
+ * 字节网申（throne）的起止时间是 ud__picker 月份区间面板：
+ * - 头部 `.ud__picker-panel-header-btn` 显示当前年（「2023年」），
+ *   左右箭头 button 内 svg data-icon=LeftBoldOutlined/RightBoldOutlined 步进年份；
+ * - 月份格 `.ud__picker-month-panel-cell` 文案「01月」~「12月」；
+ * - 区间两半场共用一块面板：点开始输入框 → 点开始月 → 面板自动切到结束半场
+ *   → 再点结束月，整个区间才提交。
+ * 直接键入不会提交（失焦后值被还原），必须走面板点选。
+ */
+async function udMonthPanelNavToYear(
+  panel: HTMLElement,
+  targetYear: number
+): Promise<boolean> {
+  for (let i = 0; i < 30; i++) {
+    const yearBtn = panel.querySelector(".ud__picker-panel-header-btn");
+    const cur = yearBtn
+      ? Number((yearBtn.textContent || "").match(/(\d{4})/)?.[1])
+      : NaN;
+    if (!Number.isFinite(cur)) return false;
+    if (cur === targetYear) return true;
+    const icon = cur < targetYear ? "RightBoldOutlined" : "LeftBoldOutlined";
+    const btn = panel.querySelector(`button:has(svg[data-icon="${icon}"])`);
+    if (!(btn instanceof HTMLElement)) return false;
+    await humanClick(btn);
+    await sleep(180);
+  }
+  return false;
+}
+
+async function udMonthPanelClickMonth(
+  panel: HTMLElement,
+  month: number
+): Promise<boolean> {
+  const labels = [`${String(month).padStart(2, "0")}月`, `${month}月`];
+  const cells = panel.querySelectorAll(".ud__picker-month-panel-cell");
+  for (const c of cells) {
+    if (!(c instanceof HTMLElement)) continue;
+    const t = (c.textContent || "").replace(/\s+/g, "");
+    if (labels.includes(t)) {
+      await humanClick(c);
+      await sleep(220);
+      return true;
+    }
+  }
+  return false;
+}
+
+function findUdMonthRangePanel(): HTMLElement | null {
+  const panels = document.querySelectorAll(
+    ".throne-biz-date-range-picker-panel"
+  );
+  for (const p of panels) {
+    if (!(p instanceof HTMLElement)) continue;
+    if (p.getBoundingClientRect().height > 0) return p;
+  }
+  return null;
+}
+
+async function applyUdMonthRangePicker(
+  a: PluginFieldAssignmentDto,
+  shell: HTMLElement,
+  ctrl: HTMLInputElement,
+  ym: { y: number; m: number }
+): Promise<boolean> {
+  const inputs = Array.from(shell.querySelectorAll("input")).filter(
+    (i): i is HTMLInputElement => i instanceof HTMLInputElement
+  );
+  const startInput = inputs[0] ?? ctrl;
+  const endInput = inputs.length > 1 ? inputs[1]! : null;
+
+  // 汇总本半区 + 批次登记的另一半，始终按「先开始后结束」的顺序点选
+  const myRole = dateRoleOf(a);
+  let startYm: { y: number; m: number } | null = myRole === "date_end" ? null : ym;
+  let endYm: { y: number; m: number } | null = myRole === "date_end" ? ym : null;
+  const peerRole = myRole === "date_end" ? "date_start" : "date_end";
+  const peer = dateRangePeers.find((p) => {
+    if (p.role !== peerRole) return false;
+    const el = resolveVisibleFieldElement(p.selector, p.labelText, p.role, p.clientFieldKey);
+    const peerCtrl = el ? resolveNativeFillElement(el) : null;
+    return peerCtrl instanceof HTMLInputElement && inputs.includes(peerCtrl);
+  });
+  if (peer) {
+    const pv = peer.value.trim();
+    const pParts = parseIsoLikeDate(pv);
+    const pYm = pParts ? { y: pParts.y, m: pParts.m } : parseYearMonth(pv);
+    if (pYm) {
+      if (peerRole === "date_start") startYm = startYm ?? pYm;
+      else endYm = endYm ?? pYm;
+    }
+  }
+  console.log(`[sa-dd] ud range ${a.labelText}=${a.value} role=${myRole} start=${startYm ? `${startYm.y}-${startYm.m}` : "-"} end=${endYm ? `${endYm.y}-${endYm.m}` : "-"}`);
+
+  // 打开面板：面板绑定在获得焦点的半区 —— 有开始值就开始输入框，否则结束输入框
+  const openVia = startYm ? startInput : (endInput ?? ctrl);
+  try { await humanClick(openVia); } catch { /* ignore */ }
+  await sleep(400);
+  let panel = findUdMonthRangePanel();
+  if (!panel) {
+    try { openVia.focus({ preventScroll: true }); } catch { /* ignore */ }
+    await sleep(500);
+    panel = findUdMonthRangePanel();
+  }
+  if (!panel) {
+    console.log(`[sa-dd] ud range panel not open ${a.labelText}`);
+    return false;
+  }
+
+  let ownOk = false;
+  if (startYm) {
+    if (!(await udMonthPanelNavToYear(panel, startYm.y))) return false;
+    if (!(await udMonthPanelClickMonth(panel, startYm.m))) return false;
+    ownOk = myRole !== "date_end";
+    // 点开始月后面板自动切到结束半场；年停在开始年，结束导航会再步进
+  }
+  if (endYm && endInput) {
+    // 确保面板绑定结束半场：点开始月后 ud 会自动切到结束半场，点结束输入框
+    // 在已绑定时是幂等聚焦，在未切换/面板关闭时能重新绑定 —— 两种情况都兜住。
+    await sleep(250);
+    try { await humanClick(endInput); } catch { /* ignore */ }
+    await sleep(350);
+    const p2 = findUdMonthRangePanel();
+    if (p2) {
+      if (await udMonthPanelNavToYear(p2, endYm.y)) {
+        if (await udMonthPanelClickMonth(p2, endYm.m)) {
+          if (myRole === "date_end") ownOk = true;
+        }
+      }
+    }
+  }
+
+  await sleep(300);
+  dismissDateOverlay();
+  // 校验落值并打幂等标记（两半各自标记，另一半的 assignment 到来时直接判成功）
+  if (startYm && inputValueLooksLikeYearMonth(startInput, startYm)) {
+    markFilled(startInput);
+    if (myRole !== "date_end") ownOk = true;
+  }
+  if (endYm && endInput && inputValueLooksLikeYearMonth(endInput, endYm)) {
+    markFilled(endInput);
+    if (myRole === "date_end") ownOk = true;
+  }
+  console.log(`[sa-dd] ud range done ${a.labelText} ownOk=${ownOk} startVal=${startInput.value} endVal=${endInput ? endInput.value : "-"}`);
+  return ownOk;
+}
+
 async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
   const val = (a.value ?? "").trim();
   if (!val) return false;
@@ -1615,15 +1886,29 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
   if (!ym && !parts) return applyOneAssignmentCore(a);
 
   const matched = resolveAssignmentTarget(a);
-  if (!matched) return false;
+  if (!matched) {
+    console.log(`[sa-dd] date target miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
+    return false;
+  }
   const ctrl = resolveNativeFillElement(matched);
-  if (!(ctrl instanceof HTMLInputElement)) return false;
+  if (!(ctrl instanceof HTMLInputElement)) {
+    console.log(`[sa-dd] date ctrl miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
+    return false;
+  }
   if (isFillMarked(ctrl)) {
     // 区间配对流程可能已把本半区一并提交：值符合即视为成功，
     // 避免重复开面板，也避免另一半自己的 step 误报失败
     if (parts) return inputValueLooksLikeDate(ctrl, parts);
     if (ym) return inputValueLooksLikeYearMonth(ctrl, ym);
     return false;
+  }
+
+  // 字节 throne/ud 月份区间：键入不提交（失焦还原），必须走面板点选
+  if (ym) {
+    const udShell = ctrl.closest(".throne-biz-date-range-picker-wrapper");
+    if (udShell instanceof HTMLElement) {
+      return applyUdMonthRangePicker(a, udShell, ctrl, ym);
+    }
   }
 
   const pickerHost = ctrl.closest(DATE_PICKER_HOST_SEL) ?? ctrl;
@@ -1702,6 +1987,7 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     panel = findDatePanel();
   }
   if (!panel) {
+    console.log(`[sa-dd] date panel not found ${a.labelText}=${val}`);
     dismissDateOverlay();
     return false;
   }
@@ -1724,6 +2010,7 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     const navOk = await navigateDatePanelTo(panel, ym.y, ym.m);
     if (!navOk) {
       // 导航失败后继续在当月点「日」会填出错误月份的日期 —— 中止（反馈报 date_nav_failed）
+      console.log(`[sa-dd] date nav failed ${a.labelText}=${val} target=${ym.y}-${ym.m}`);
       dismissDateOverlay();
       return false;
     }
@@ -1867,21 +2154,49 @@ function mtdSelectCommittedText(ctrl: HTMLInputElement): string | null {
 function comboboxCommittedText(ctrl: HTMLInputElement): string {
   const mtd = mtdSelectCommittedText(ctrl);
   if (mtd !== null) return mtd;
-  const parts: string[] = [ctrl.value || ""];
   const host = ctrl.closest(COMBOBOX_SHELL_SEL);
   if (host instanceof HTMLElement) {
+    // 有外壳时只信外壳文案（选中项标签/tag），不信 input.value——
+    // 可搜索下拉的 input.value 是「正在搜索的查询文本」（如城市树选里键入的
+    // 「深圳」），若计入会让「只搜到但没点中」被误判为已提交（假阳性 filled）。
+    const parts: string[] = [];
     const selNode = host.querySelector(
       '.ant-select-selection-item, .semi-select-selection-text, .arco-select-view-value, .el-select__selected-item, .n-base-selection-label, .mtd-select-selection, [class*="selection-item"], [class*="select-view-value"], [class*="selected-item"]'
     );
-    if (selNode?.textContent) parts.unshift(selNode.textContent);
+    if (selNode?.textContent) parts.push(selNode.textContent);
     parts.push(host.textContent || "");
+    return parts.join(" ").replace(/\s+/g, " ").trim();
   }
-  return parts.join(" ").replace(/\s+/g, " ").trim();
+  return (ctrl.value || "").replace(/\s+/g, " ").trim();
 }
 
 function dropdownShowsExpected(ctrl: HTMLInputElement, expected: string): boolean {
-  // mtd 外壳：input.value 是过滤文本不算落值，直接走 label 校验
-  if (mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
+  // mtd 外壳：input.value 是过滤文本不算落值，直接走 label 校验。
+  // 推广到一切有下拉外壳的控件：可搜索下拉（含字节 ud 树选）的 input.value
+  // 同样是「搜索查询文本」，提交后外壳会把选中值渲染成标签文本——只信外壳文案，
+  // 避免「只搜没点中」被误判为已提交（假阳性 filled）。
+  const hasShell = !!ctrl.closest(COMBOBOX_SHELL_SEL);
+  if (!hasShell && mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
+  // 字节 ud AutoComplete（如学校名称）：输入框是 ud__input（不在 select__selector
+  // 里），选中值直接落在 input.value 上，外壳没有任何选中标签节点。但「只键入
+  // 未点选」时 value 也等于目标文本，所以必须同时要求弹层已关闭（点选提交后
+  // ud 会收起弹层）才算落值。
+  const udShell = ctrl.closest(".ud__select");
+  if (udShell && !ctrl.closest('[class*="select__selector"]')) {
+    const popupOpen =
+      /dropdown-open/.test(String(udShell.className)) ||
+      Array.from(document.querySelectorAll(".ud__select__dropdown")).some(
+        (d) => d instanceof HTMLElement && d.getBoundingClientRect().height > 0
+      );
+    if (!popupOpen) {
+      const typed = normLabelText(ctrl.value || "");
+      if (typed) {
+        for (const v of expandValueVariants(expected)) {
+          if (v && typed === v) return true;
+        }
+      }
+    }
+  }
   const shown = normLabelText(comboboxCommittedText(ctrl));
   if (!shown) return false;
   for (const v of expandValueVariants(expected)) {
@@ -1896,14 +2211,26 @@ function dropdownShowsExpected(ctrl: HTMLInputElement, expected: string): boolea
 async function waitForDropdownCommitted(
   ctrl: HTMLInputElement,
   expected: string,
-  timeoutMs = 2800
+  timeoutMs = 2800,
+  refresh?: () => HTMLInputElement | null
 ): Promise<boolean> {
   const start = Date.now();
+  let c = ctrl;
   while (Date.now() - start < timeoutMs) {
-    if (dropdownShowsExpected(ctrl, expected) && !fieldRowHasError(ctrl)) return true;
+    // 点选后 React 常重渲染整个下拉外壳，持有的 ctrl 变成游离节点（读到旧空文案）
+    // → 校验假阴性 → 重试反而把已提交的值破坏。脱离文档时按选择器重取新节点。
+    if (!c.isConnected && refresh) {
+      const fresh = refresh();
+      if (fresh) c = fresh;
+    }
+    if (dropdownShowsExpected(c, expected) && !fieldRowHasError(c)) return true;
     await sleep(100);
   }
-  return dropdownShowsExpected(ctrl, expected) && !fieldRowHasError(ctrl);
+  if (!c.isConnected && refresh) {
+    const fresh = refresh();
+    if (fresh) c = fresh;
+  }
+  return dropdownShowsExpected(c, expected) && !fieldRowHasError(c);
 }
 
 function collectVisibleOptionsInContainer(container: Element): HTMLElement[] {
@@ -1984,9 +2311,14 @@ function collectVisibleOptions(nearCtrl?: HTMLInputElement): HTMLElement[] {
       r.querySelectorAll(DROPDOWN_POPUP_SEL).forEach((n) => {
         if (n instanceof HTMLElement) {
           const st = window.getComputedStyle(n);
-          if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0) {
-            popups.push(n);
-          }
+          if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
+            return;
+          // 字节 ud 预渲染所有下拉的选项 DOM，未打开时仅靠 height:0 隐藏
+          // （display/visibility/opacity 均正常）——不查 rect 会把别字段的隐藏
+          // 选项采进来，点击落在隐藏弹层上 → 永远不落值。
+          const rect = n.getBoundingClientRect();
+          if (rect.height < 8 || rect.width < 8) return;
+          popups.push(n);
         }
       });
     } catch { /* ignore */ }
@@ -2026,12 +2358,27 @@ function collectVisibleOptions(nearCtrl?: HTMLInputElement): HTMLElement[] {
     const st = window.getComputedStyle(o);
     if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0)
       return false;
+    // 同上：弹层 height:0 隐藏时选项自身样式正常，需查祖先弹层 rect
+    const pop = o.closest(DROPDOWN_POPUP_SEL);
+    if (pop) {
+      const pr = (pop as HTMLElement).getBoundingClientRect();
+      if (pr.height < 8 || pr.width < 8) return false;
+    }
     const t = normLabelText(o.textContent || "");
     return t.length > 0 && t.length <= 120;
   });
 }
 
 function optionText(el: HTMLElement): string {
+  // 树形节点（字节 ud__tree 等）的 textContent 会带上嵌套子节点/后代文案，
+  // 直接用全文匹配父节点会冒名命中子节点目标（如目标「深圳」命中含深圳子树的
+  // 容器，点击落点却落在「北京」上）。树节点只取自身标签。
+  if (/tree.?node/i.test(String(el.className || ""))) {
+    const own = el.querySelector(
+      ':scope > [class*="node__label"], :scope > [class*="node-label"], :scope > [class*="tree-node-label"]'
+    );
+    if (own) return normLabelText(own.textContent || "");
+  }
   return normLabelText(el.textContent || "");
 }
 
@@ -2626,8 +2973,10 @@ async function waitAndPickOption(
   const start = Date.now();
   let lastSig = "";
   let stablePolls = 0;
+  let lastOptCount = -1;
   while (Date.now() - start < timeoutMs) {
     const opts = collectVisibleOptions(ctrl);
+    lastOptCount = opts.length;
     const pick = pickBestOption(opts, target, samples);
     if (pick) return pick;
     // 提前认输：列表非空且连续 3 次轮询内容不变仍无候选，再等满超时也不会出现
@@ -2654,7 +3003,11 @@ async function waitAndPickOption(
     }
     await sleep(120);
   }
-  return pickBestOption(collectVisibleOptions(ctrl), target, samples);
+  const finalOpts = collectVisibleOptions(ctrl);
+  console.log(
+    `[sa-dd] pick timeout target=${target} opts=${finalOpts.length}/${lastOptCount} samples=${(finalOpts.slice(0, 5).map((o) => optionText(o))).join("|")}`
+  );
+  return pickBestOption(finalOpts, target, samples);
 }
 
 async function confirmDropdownSelection(ctrl: HTMLInputElement): Promise<void> {
@@ -2679,6 +3032,210 @@ function isDropdownLoading(): boolean {
 }
 
 /**
+ * 字节 ud 单选的最短可靠路径（实测 1 次命中）：
+ * 通用流程里「点外壳→聚焦搜索框→ArrowDown」会让组件进搜索态/触发额外重渲染，
+ * 选项点击不落值；这里只做最少动作——点选择器外壳开弹层 → 点选项 → 关弹层复核。
+ */
+/**
+ * ud 搜索态下拉的选项需要完整 hover→down→（间隔）→up→click 序列才提交
+ * （实测：只发 down/up/click 不 hover，搜索态 select 不提交；固定单选两种都行）。
+ */
+async function clickUdOptionItem(el: HTMLElement): Promise<void> {
+  const r = el.getBoundingClientRect();
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  const fire = (ty: string) => {
+    const base = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: cx,
+      clientY: cy,
+      button: 0
+    };
+    el.dispatchEvent(
+      ty.startsWith("pointer")
+        ? new PointerEvent(ty, { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true })
+        : new MouseEvent(ty, base)
+    );
+  };
+  fire("pointerover");
+  fire("mouseover");
+  await sleep(120);
+  fire("pointerdown");
+  fire("mousedown");
+  await sleep(80);
+  fire("pointerup");
+  fire("mouseup");
+  fire("click");
+}
+
+async function applyUdSingleSelectFast(
+  a: PluginFieldAssignmentDto,
+  hostEl: HTMLElement,
+  ctrl: HTMLInputElement,
+  val: string,
+  verifyCommitted: (target: string, ms: number) => Promise<boolean>
+): Promise<"ok" | "no_dropdown" | "no_match"> {
+  // 先关掉可能残留的其它弹层，避免采到别字段的选项
+  pressKeyOn(ctrl, "Escape", "Escape");
+  try { ctrl.blur(); } catch { /* ignore */ }
+  // Escape 发给真实焦点元素：别字段弹层的搜索框可能正占着焦点，发给本字段
+  // 的 ctrl 关不掉它；残留弹层不关时，点本字段外壳只会关掉残留层而不是展开
+  // 自己的弹层，进而把别字段选项采进来（实测：学历采到学历类型的 5 项弹层）
+  const anyUdDropdownVisible = () =>
+    Array.from(document.querySelectorAll<HTMLElement>(".ud__select__dropdown"))
+      .some((d) => {
+        const r = d.getBoundingClientRect();
+        return r.height >= 8 && r.width >= 8;
+      });
+  const closeAllUdDropdowns = async (): Promise<void> => {
+    const ae = document.activeElement;
+    if (ae instanceof HTMLElement && ae !== ctrl && !hostEl.contains(ae)) {
+      pressKeyOn(ae, "Escape", "Escape");
+      try { ae.blur(); } catch { /* ignore */ }
+    }
+    let tClose = Date.now();
+    while (anyUdDropdownVisible() && Date.now() - tClose < 600) await sleep(100);
+    if (anyUdDropdownVisible()) {
+      // Escape 不够：补一发壳外 pointer/mouse 序列触发 ud 的 outside-click 关闭
+      for (const ty of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+        document.documentElement.dispatchEvent(
+          ty.startsWith("pointer")
+            ? new PointerEvent(ty, { bubbles: true, cancelable: true, view: window })
+            : new MouseEvent(ty, { bubbles: true, cancelable: true, view: window })
+        );
+      }
+      tClose = Date.now();
+      while (anyUdDropdownVisible() && Date.now() - tClose < 600) await sleep(100);
+    }
+  };
+  await closeAllUdDropdowns();
+  await sleep(200);
+
+  const selectorEl =
+    hostEl.querySelector<HTMLElement>('[class*="select__selector"]') ?? hostEl;
+  // ud 会预渲染全部下拉 DOM，且其它字段的弹层可能残留未关：按「离本字段最近」
+  // 选可见弹层，避免采到别字段的选项（实测：学历采到了学历类型残留的 5 项弹层）
+  const hostRect = () => hostEl.getBoundingClientRect();
+  const nearestVisibleDropdown = (): HTMLElement | null => {
+    const hr = hostRect();
+    const cx = hr.left + hr.width / 2;
+    const cy = hr.top + hr.height / 2;
+    let best: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const d of Array.from(
+      document.querySelectorAll<HTMLElement>(".ud__select__dropdown")
+    )) {
+      const r = d.getBoundingClientRect();
+      if (r.height < 8 || r.width < 8) continue;
+      const dx = r.left + r.width / 2 - cx;
+      const dy = r.top + r.height / 2 - cy;
+      const dist = dx * dx + dy * dy;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = d;
+      }
+    }
+    return best;
+  };
+  // 两轮：首轮可能采到残留/邻字段弹层（点击被「关残留层」吞掉，自己的弹层
+  // 没展开），选项不含目标时全关重来一轮再认输
+  let dd: HTMLElement | null = null;
+  let opts: HTMLElement[] = [];
+  let pick: HTMLElement | null = null;
+  let ddDiag = "";
+  for (let round = 0; round < 2 && !pick; round++) {
+    if (round > 0) {
+      console.log(`[sa-dd] ud fast ${a.labelText}=${val} round2, wrong-dd suspects: [${opts.map((o) => normLabelText(o.textContent || "").slice(0, 8)).join("|")}] ${ddDiag}`);
+      await closeAllUdDropdowns();
+      await sleep(150);
+    }
+    dd = null;
+    for (let i = 0; i < 3 && !dd; i++) {
+      // 点击前先记下已可见的（残留）弹层，优先采用点击后新出现的那个
+      const preVisible = new Set<HTMLElement>();
+      for (const d of Array.from(
+        document.querySelectorAll<HTMLElement>(".ud__select__dropdown")
+      )) {
+        const r = d.getBoundingClientRect();
+        if (r.height >= 8 && r.width >= 8) preVisible.add(d);
+      }
+      await humanClick(selectorEl);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 1200) {
+        await sleep(120);
+        const near = nearestVisibleDropdown();
+        dd = near && !preVisible.has(near) ? near : null;
+        if (dd) break;
+      }
+      // 没有新弹层：可能点击未生效；若恰好只剩一个可见弹层且距本字段很近也接受
+      if (!dd) {
+        dd = nearestVisibleDropdown();
+        if (dd) ddDiag = `ddStale attempt=${i}`;
+      } else {
+        ddDiag = `ddNew attempt=${i}`;
+      }
+    }
+    if (!dd) {
+      console.log(`[sa-dd] ud fast ${a.labelText}=${val} dropdown not open`);
+      return "no_dropdown";
+    }
+    if (dd) {
+      const hr = hostRect();
+      const dr = dd.getBoundingClientRect();
+      ddDiag += ` ddPos=${Math.round(dr.top - hr.bottom)}px`;
+    }
+    opts = Array.from(
+      dd.querySelectorAll<HTMLElement>(".ud__select__list__item")
+    ).filter((o) => normLabelText(o.textContent || "").length > 0);
+    pick = pickBestOption(opts, val, a.optionLabelsSample);
+  }
+  if (!pick) {
+    console.log(`[sa-dd] ud fast ${a.labelText}=${val} no option in ${opts.length}: [${opts.map((o) => normLabelText(o.textContent || "").slice(0, 8)).join("|")}] ${ddDiag}`);
+    pressKeyOn(ctrl, "Escape", "Escape");
+    return "no_match";
+  }
+  // 幂等：目标项已是选中态（上次已提交/重试批次）→ 不再点击（重复点已选中项
+  // 可能反选），直接关弹层标记成功
+  if (pick.classList.contains("ud__select__list__item-selected")) {
+    pressKeyOn(ctrl, "Escape", "Escape");
+    markFilled(ctrl);
+    console.log(`[sa-dd] ud fast ${a.labelText}=${val} already selected`);
+    return "ok";
+  }
+  await clickUdOptionItem(pick);
+  await sleep(250);
+  // 验证以「选项 -selected 类」为准：ud 在搜索态/刚提交时会遮蔽壳标签，
+  // 读壳文本会假阴性，导致重复点击已选中项（可能反选）
+  const pickText = normLabelText(pick.textContent || "");
+  const udSelected = (): boolean => {
+    const inDd = pick.closest(".ud__select__dropdown") ?? dd;
+    const items = Array.from(
+      (inDd ?? dd).querySelectorAll<HTMLElement>(".ud__select__list__item")
+    );
+    return items.some(
+      (o) =>
+        normLabelText(o.textContent || "") === pickText &&
+        o.classList.contains("ud__select__list__item-selected")
+    );
+  };
+  const t1 = Date.now();
+  let ok = false;
+  while (Date.now() - t1 < 900) {
+    if (udSelected()) { ok = true; break; }
+    await sleep(120);
+  }
+  if (ok || (await verifyCommitted(val, 600))) {
+    markFilled(ctrl);
+    console.log(`[sa-dd] ud fast ${a.labelText}=${val} OK (selectedCls=${ok})`);
+    return "ok";
+  }
+  console.log(`[sa-dd] ud fast ${a.labelText}=${val} click no commit`);
+  return "no_dropdown";
+}
+
+/**
  * 下拉/联想：打开 → 搜索（可选）→ 点选候选项 → Enter 确认 → 等待校验通过。
  * 固定下拉（single_select）优先直接点选；学校名等联想框按前缀逐步搜索。
  */
@@ -2695,7 +3252,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   }
   if (!matched) return tryFillByLabelText(a.labelText, val);
 
-  const ctrl = resolveNativeFillElement(matched);
+  let ctrl = resolveNativeFillElement(matched);
   if (!(ctrl instanceof HTMLInputElement)) {
     return applyOneAssignmentCore({ ...a, interactionMode: null });
   }
@@ -2709,8 +3266,15 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
       return tryFillByLabelText(a.labelText, val);
     }
   }
+  // 通用幂等短路：页面已有提交值且与目标一致（增量批次/重试/上次填入残留）→
+  // 直接标记成功返回，避免「已填对又清空重选」的无谓往返（ud 单选重试还会
+  // 打断已提交态）。注意须在打开任何弹层之前判断（ud 弹层开着时标签被遮蔽）。
+  if (!isFillMarked(ctrl) && dropdownShowsExpected(ctrl, val) && !fieldRowHasError(ctrl)) {
+    markFilled(ctrl);
+    return true;
+  }
 
-  const hostEl =
+  let hostEl =
     ctrl.closest(COMBOBOX_SHELL_SEL) ??
     (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
 
@@ -2733,6 +3297,40 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   /** 是否美团 mtd-select 外壳（label 落值语义，点选后可能需关弹层才提交） */
   const isMtdSelect = mtdSelectCommittedText(ctrl) !== null;
 
+  // 点选后 React 重渲染会使 ctrl 游离；按 assignment 选择器重取同字段的新控件
+  const refreshCtrl = (): HTMLInputElement | null => {
+    try {
+      const m = resolveAssignmentTarget(a);
+      const fc = m ? resolveNativeFillElement(m) : null;
+      return fc instanceof HTMLInputElement ? fc : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * ud/React 表单在键入触发状态更新后会整体重渲染，持有中的 ctrl/hostEl 可能变成
+   * 游离节点——此后每轮点击都落在死节点上：弹层永不开、选项恒采 0（实测竞赛卡 1
+   * 首轮后所有 attempt 采空、兜底哑火）。每轮尝试前自查，游离则按选择器重取换新。
+   */
+  const reresolveIfDetached = (): void => {
+    const hostDead = hostEl instanceof HTMLElement && !hostEl.isConnected;
+    if (ctrl.isConnected && !hostDead) return;
+    const fresh = refreshCtrl();
+    if (!fresh || fresh === ctrl) return;
+    console.log(`[sa-dd] reresolve ${a.labelText}: ctrl/host detached, refreshed`);
+    ctrl = fresh;
+    hostEl =
+      ctrl.closest(COMBOBOX_SHELL_SEL) ??
+      (hostEl instanceof HTMLElement && hostEl.isConnected ? hostEl : null);
+  };
+
+  /** 每轮开弹层前先重解析游离节点（React 重渲染后死节点点击无效、采项恒空） */
+  const openHost = async (): Promise<void> => {
+    reresolveIfDetached();
+    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  };
+
   /**
    * 落值校验：常规轮询未过时，对 mtd 单例弹层补一次「主动关弹层再短验」。
    * 实测 mtd 本地过滤列表（工作类型等）点选只进「待提交高亮」，弹层关闭才真正
@@ -2740,10 +3338,19 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
    * 后续增量批次整轮重跑）。非 mtd 控件行为不变。
    */
   const verifyCommitted = async (target: string, ms: number): Promise<boolean> => {
-    if (await waitForDropdownCommitted(ctrl, target, ms)) return true;
+    if (await waitForDropdownCommitted(ctrl, target, ms, refreshCtrl)) return true;
     if (isMtdSelect) {
       forceCloseMtdSelectPopups();
-      return waitForDropdownCommitted(ctrl, target, 500);
+      return waitForDropdownCommitted(ctrl, target, 500, refreshCtrl);
+    }
+    // 字节 ud select：点选即提交，但弹层开着时选中标签被搜索态遮蔽（外壳文案读空），
+    // 直接判负会整轮误报并触发无谓重试（多选树重试点选还会把已选值切掉）。
+    // 先关弹层再复核：已提交的标签会重新显示。
+    if (ctrl.closest(".ud__select")) {
+      pressKeyOn(ctrl, "Escape", "Escape");
+      try { ctrl.blur(); } catch { /* ignore */ }
+      await sleep(250);
+      return waitForDropdownCommitted(ctrl, target, 600, refreshCtrl);
     }
     return false;
   };
@@ -2770,14 +3377,27 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     let waitMs = waitCapMs ?? 2600;
     if (isDropdownLoading()) waitMs = waitCapMs ? Math.max(waitCapMs, 2000) : 4000;
     const pick = await waitAndPickOption(val, a.optionLabelsSample, waitMs, ctrl);
-    if (!pick || !pick.isConnected) return false;
+    if (!pick || !pick.isConnected) {
+      console.log(`[sa-dd] ${a.labelText}=${val} no pick`);
+      return false;
+    }
+    const pickDd = pick.closest(DROPDOWN_POPUP_SEL);
+    const pickR = pickDd ? (pickDd as HTMLElement).getBoundingClientRect() : null;
+    console.log(`[sa-dd] pick ${a.labelText}: optCls=${String(pick.className || "").slice(0, 45)} ddH=${pickR ? Math.round(pickR.height) : "-"} ddVis=${pickR ? pickR.height > 8 : "-"}`);
     await humanClick(pick);
     await sleep(160);
+    console.log(`[sa-dd] post-click ${a.labelText}: shown=${comboboxCommittedText(refreshCtrl() ?? ctrl).slice(0, 30)} ddOpen=${!!pick.closest(DROPDOWN_POPUP_SEL) && (pick.closest(DROPDOWN_POPUP_SEL) as HTMLElement).getBoundingClientRect().height > 8}`);
     // 点选后先看是否落值（含外壳选中节点）；未落值再 Enter/Tab 兜底确认高亮项
     // 失败路径上限 800/900ms：mtd 等组件点击落值是同步的，超时再等也不会落
     if (!(await verifyCommitted(val, 800))) {
+      const ddNow = pick.closest(DROPDOWN_POPUP_SEL) as HTMLElement | null;
+      console.log(`[sa-dd] ${a.labelText}=${val} click no commit, enter fallback; ctrlLive=${ctrl.isConnected} pickLive=${pick.isConnected} ddH=${ddNow ? Math.round(ddNow.getBoundingClientRect().height) : "-"} shown=${comboboxCommittedText(ctrl).slice(0, 30)}`);
       await confirmSelection();
-      if (!(await verifyCommitted(val, 900))) return false;
+      if (!(await verifyCommitted(val, 900))) {
+        const live = refreshCtrl();
+        console.log(`[sa-dd] ${a.labelText}=${val} enter no commit; refresh=${!!live} shown=${live ? comboboxCommittedText(live).slice(0, 30) : "-"}`);
+        return false;
+      }
     }
     markFilled(ctrl);
     dismissDateOverlay();
@@ -2798,8 +3418,130 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   const sampleHasMatch = sampleList.some(
     (s) => scoreOptionLabel(String(s), val) >= 80
   );
+  console.log(`[sa-dd] begin ${a.labelText}=${val} mode=${mode} fixed=${fixedSelect} shell=${!!hostEl} sample=${sampleList.length}/${sampleHasMatch} cap=${rowCaption(ctrl).replace(/\s+/g, "").slice(0, 14)}`);
+
+  // 字节 ud 固定单选快速路径：通用流程（点外壳→聚焦搜索框→ArrowDown）会把组件
+  // 带入搜索态/触发额外重渲染，实测选项点击不落值。实测可靠的最短路径：
+  // 点选择器外壳一次 → 等可见弹层 → 点 .ud__select__list__item → 以选项
+  // -selected 类复核。仅限固定下拉（fixedSelect）——联想搜索框（学校等）点外壳
+  // 不会展开列表，走快速路径只会空耗 ~4s。
+  if (fixedSelect && ctrl.closest(".ud__select") && hostEl instanceof HTMLElement) {
+    const udRes = await applyUdSingleSelectFast(a, hostEl, ctrl, val, verifyCommitted);
+    if (udRes === "ok") return true;
+    // 固定只读下拉的选项集是全量本地的：两轮都枚举到列表仍无匹配 = 值不在名录里，
+    // 通用路径再打字/回车只是空耗 ~30s 且有误提交/反选风险（用户要求 1-2 次内
+    // 命中、不做无谓重复操作），直接失败交人工。弹层没开/点了没落值才落回通用兜底。
+    // 例外：竞赛/证书/名称类字段通用路径尾部有「其他」选项兜底，不快速失败。
+    if (
+      udRes === "no_match" &&
+      !/竞赛|证书|比赛|奖项|名称|award|certificate|competition|prize/i.test(
+        `${a.labelText || ""} ${a.i18nLabel || ""}`
+      )
+    ) {
+      console.log(`[sa-dd] ud fixed ${a.labelText}=${val} 选项名录无此值，快速失败`);
+      return false;
+    }
+    // 快速路径不中则落回通用多轮流程兜底
+  }
+
+  // 多值目标（期望工作地点「深圳、广州」等）+ 多选弹层（树/复选）：逐值拆分点选。
+  // 整串匹配必不中（选项是单值标签）；多选树重复点同一项会把已选值切掉，
+  // 所以逐值点前先查已提交文案做幂等跳过。
+  const multiParts = val
+    .split(/[、，,；;|/]/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  // 城市/地点/意向类字段多为多选树（即便只填一个值）：通用路径在弹层打开时
+  // 读壳校验会被搜索态遮蔽，误判「未提交」后重复点击已选节点反而切掉。
+  // 多选配方（逐值过滤→点选→关弹层后按标签复核）对单值同样适用。
+  const maybeMulti =
+    multiParts.length > 1 ||
+    /城市|地点|意向|city|location/i.test(`${a.labelText || ""} ${a.i18nLabel || ""}`);
+  if (maybeMulti && multiParts.length >= 1 && hostEl instanceof HTMLElement) {
+    dismissDateOverlay();
+    await openHost();
+    await sleep(350);
+    // ud 预渲染全部下拉 DOM（多数 height=0 隐藏）：必须挑「可见且离本字段最近」
+    // 的那个，querySelector 取第一个会拿到别字段的隐藏弹层
+    const dd = ((): HTMLElement | null => {
+      const hr = hostEl.getBoundingClientRect();
+      const cx = hr.left + hr.width / 2;
+      const cy = hr.top + hr.height / 2;
+      let best: HTMLElement | null = null;
+      let bestDist = Infinity;
+      for (const d of Array.from(
+        document.querySelectorAll<HTMLElement>(".ud__select__dropdown")
+      )) {
+        const r = d.getBoundingClientRect();
+        if (r.height < 8 || r.width < 8) continue;
+        const dist =
+          (r.left + r.width / 2 - cx) ** 2 + (r.top + r.height / 2 - cy) ** 2;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = d;
+        }
+      }
+      return best;
+    })();
+    const isMultiPop = !!(
+      dd &&
+      dd.querySelector('[class*="checkbox"], [class*="tree__node"], [class*="tree-node"]')
+    );
+    if (isMultiPop) {
+      console.log(`[sa-dd] multi parts ${a.labelText}=${val} → ${multiParts.join("+")}`);
+      const committedCovers = (part: string): boolean => {
+        const c = refreshCtrl() ?? ctrl;
+        if (normLabelText(comboboxCommittedText(c)).includes(normLabelText(part)))
+          return true;
+        // ud 树选：壳标签在搜索态/收起动画期可能读不到（假阴性会引发重复点选
+        // 把已选值切掉），以树节点 checkbox 勾选态这个 DOM 事实为准
+        const np = normLabelText(part);
+        return Array.from(document.querySelectorAll(".ud__tree__node")).some(
+          (n) => {
+            if (normLabelText(n.textContent || "") !== np) return false;
+            const box = n.querySelector("input[type=checkbox]");
+            return (
+              !!box &&
+              ((box as HTMLInputElement).checked ||
+                box.getAttribute("aria-checked") === "true")
+            );
+          }
+        );
+      };
+      for (const part of multiParts) {
+        if (committedCovers(part)) continue;
+        dismissDateOverlay();
+        await openHost();
+        const tgt = resolveTypeTarget();
+        const sig0 = optionListSignature(tgt);
+        typeInto(part);
+        await waitOptionListSettled(sig0, 800, tgt);
+        const pick = await waitAndPickOption(part, a.optionLabelsSample, 2600, ctrl);
+        if (pick && pick.isConnected) {
+          await humanClick(pick);
+          await sleep(250);
+        } else {
+          console.log(`[sa-dd] multi part no pick: ${part}`);
+        }
+        typeInto("");
+        await sleep(150);
+      }
+      pressKeyOn(resolveTypeTarget(), "Escape", "Escape");
+      try { ctrl.blur(); } catch { /* ignore */ }
+      await sleep(300);
+      if (multiParts.every((p) => committedCovers(p))) {
+        markFilled(ctrl);
+        dismissDateOverlay();
+        return true;
+      }
+      console.log(`[sa-dd] multi parts FAIL ${a.labelText} shown=${comboboxCommittedText(refreshCtrl() ?? ctrl).slice(0, 40)}`);
+      return false;
+    }
+    // 非多选弹层：落回整串流程
+  }
+
   dismissDateOverlay();
-  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await openHost();
   if (fixedSelect) {
     if (await tryPickAndConfirm()) return true;
   } else if (sampleHasMatch) {
@@ -2810,14 +3552,14 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
 
   // Attempt 2: type full value to search
   dismissDateOverlay();
-  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await openHost();
   await typeSearchPrefixes(resolveTypeTarget, val, false);
   if (await tryPickAndConfirm()) return true;
   await sleep(220);
 
   // Attempt 3: type short prefix only (2 chars)
   dismissDateOverlay();
-  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await openHost();
   if (val.length > 2) {
     const tgt3 = resolveTypeTarget();
     const sigBefore3 = optionListSignature(tgt3);
@@ -2829,7 +3571,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
 
   // Attempt 4: clear input, ArrowDown to show all, scroll search
   dismissDateOverlay();
-  await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+  await openHost();
   typeInto("");
   pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
   await sleep(300);
@@ -2842,7 +3584,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     if (!fb) continue;
 
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     const tgtFb = resolveTypeTarget();
     const sigBeforeFb = optionListSignature(tgtFb);
     typeInto(fb);
@@ -2868,7 +3610,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     }
 
     dismissDateOverlay();
-    await openDropdownHost(hostEl instanceof HTMLElement ? hostEl : null, ctrl);
+    await openHost();
     if (fb.length > 2) {
       const tgtFb2 = resolveTypeTarget();
       const sigBeforeFb2 = optionListSignature(tgtFb2);
@@ -2891,6 +3633,55 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
         markFilled(ctrl);
         dismissDateOverlay();
         if (needsCascadeSettle(a)) await sleep(800);
+        return true;
+      }
+    }
+  }
+
+  // 「其他」兜底：竞赛/证书/名称类枚举字段，目标值不在选项里属常见情况
+  // （如「蓝桥杯省一等奖」不在竞赛名录）。全轮匹配失败且选项含「其他」时选它，
+  // 让字段有合法值，描述类字段已承载具体内容。注意范围刻意收窄（不含「类型/
+  // 类别」）——学历类型等字段错选「其他」比留空报错更难发现。
+  if (/竞赛|证书|比赛|奖项|名称|award|certificate|competition|prize/i.test(
+    `${a.labelText || ""} ${a.i18nLabel || ""}`
+  )) {
+    // 先清空搜索框里的过滤文本，否则列表被过滤为空，看不到「其他」选项
+    const typeTgt0 =
+      hostEl instanceof HTMLElement
+        ? hostEl.querySelector<HTMLInputElement>("input:not([readonly])")
+        : null;
+    if (typeTgt0 && typeTgt0.value) {
+      setInputValue(typeTgt0, "");
+      typeTgt0.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(250);
+    }
+    dismissDateOverlay();
+    await openHost();
+    await sleep(300);
+    let opts = collectVisibleOptions(ctrl);
+    if (opts.length === 0) {
+      // 弹层可能没真正展开（点击被关残留层吞掉/远程列表未返回）：ArrowDown 催开
+      // 全量列表再补采一次，避免「其他」兜底因采不到选项而哑火（实测证书名字段）
+      pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
+      await sleep(600);
+      opts = collectVisibleOptions(ctrl);
+    }
+    const other = opts.find((o) =>
+      /^(其他|其它|other)$/i.test(optionText(o).replace(/[（(].*$/, "").trim())
+    );
+    if (other && other.isConnected) {
+      console.log(`[sa-dd] ${a.labelText}=${val} 无匹配选项，兜底选「${optionText(other)}」`);
+      const isUdItem = other.classList.contains("ud__select__list__item");
+      if (isUdItem && other instanceof HTMLElement) await clickUdOptionItem(other);
+      else await humanClick(other);
+      await sleep(250);
+      // ud 项以 -selected 类为准（壳标签可能被搜索态遮蔽）；非 ud 项走壳文案校验
+      const udCommitted = isUdItem
+        ? other.classList.contains("ud__select__list__item-selected")
+        : false;
+      if (udCommitted || (await verifyCommitted(optionText(other), 900))) {
+        markFilled(ctrl);
+        dismissDateOverlay();
         return true;
       }
     }
@@ -2920,6 +3711,8 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     markFilled(ctrl);
     return true;
   }
+  const liveEnd = refreshCtrl();
+  console.log(`[sa-dd] FAIL ${a.labelText}=${val} ctrlLive=${ctrl.isConnected} refresh=${!!liveEnd} shown=${(liveEnd ? comboboxCommittedText(liveEnd) : comboboxCommittedText(ctrl)).slice(0, 40)}`);
   return false;
 }
 
@@ -3143,7 +3936,16 @@ async function applyCascaderAssignment(a: PluginFieldAssignmentDto): Promise<boo
     pressKeyOn(ctrl, "Escape", "Escape");
     await sleep(100);
   }
-  if (await waitForDropdownCommitted(ctrl, leaf, 1500)) {
+  const refreshCtrl = (): HTMLInputElement | null => {
+    try {
+      const m = resolveAssignmentTarget(a);
+      const fc = m ? resolveNativeFillElement(m) : null;
+      return fc instanceof HTMLInputElement ? fc : null;
+    } catch {
+      return null;
+    }
+  };
+  if (await waitForDropdownCommitted(ctrl, leaf, 1500, refreshCtrl)) {
     markFilled(ctrl);
     return true;
   }
@@ -3191,16 +3993,11 @@ export async function applyOneAssignmentAsync(
   a = enrichAssignmentInteractionMode(a);
 
   if (a.subAssignments?.length) {
-    // 与 expandAssignmentSteps 一致按「先左后右」排序，非渐进路径也不依赖服务端下发顺序
-    const sortedSubs = [...a.subAssignments].sort(
-      (x, y) =>
-        (SUB_TARGET_ROLE_ORDER[(x.targetRole || "").toLowerCase()] ?? 9) -
-        (SUB_TARGET_ROLE_ORDER[(y.targetRole || "").toLowerCase()] ?? 9)
-    );
+    // 与 expandAssignmentSteps 一致：补主 value 的 date_start 步骤 + 按「先左后右」排序
+    const steps = expandAssignmentSteps(a);
     let any = false;
     let failed = 0;
-    for (const sub of sortedSubs) {
-      const subA = subToAssignment(a, sub);
+    for (const subA of steps) {
       if (await applyOneAssignmentAsync(subA)) any = true;
       else if (
         !isPrefilledSkip(subA) &&
