@@ -573,7 +573,7 @@ chrome.runtime.onMessage.addListener(
           const list = await fetchResumeList();
           await setResumeListCache(list);
           if (!list.length) {
-            sendResponse({ ok: false, error: "暂无简历，请先在智能投递助手创建简历。" });
+            sendResponse({ ok: false, error: "暂无简历，请先在星途·智能求职助手创建简历。" });
             return;
           }
           let rid = await getSelectedResumeId();

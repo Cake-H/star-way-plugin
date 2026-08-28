@@ -8,6 +8,17 @@ export const PLUGIN_API_BASE = (
   typeof raw === "string" && raw.trim() !== "" ? raw.trim() : "http://localhost:8089/api/v1/plugin"
 ).replace(/\/$/, "");
 
+/**
+ * 星途主站地址（面板「在网站打开星途」「使用指引」入口）。
+ * 默认取 API 基址的 origin；主站与 API 不同域时用 VITE_SITE_URL 覆盖。
+ */
+const rawSite = import.meta.env.VITE_SITE_URL;
+export const SITE_URL = (
+  typeof rawSite === "string" && rawSite.trim() !== ""
+    ? rawSite.trim()
+    : new URL(PLUGIN_API_BASE).origin
+).replace(/\/$/, "");
+
 const SMS = `${PLUGIN_API_BASE}/auth/sms`;
 
 const RESUME = `${PLUGIN_API_BASE}/resume`;

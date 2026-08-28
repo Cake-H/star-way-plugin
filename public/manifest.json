@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "智能投递助手（开发版）",
+  "name": "星途·智能求职助手（开发版）",
   "version": "0.1.0",
   "description": "云端简历库 + 一键填充招聘页；配合自建后端与 AI 服务使用。",
   "action": {
-    "default_title": "智能投递助手（点击开关悬浮窗）"
+    "default_title": "星途·智能求职助手（点击开关悬浮窗）"
   },
   "options_ui": {
     "page": "options.html",
@@ -24,7 +24,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["popup.html", "assets/*"],
+      "resources": ["popup.html", "options.html", "assets/*"],
       "matches": ["http://*/*", "https://*/*"]
     }
   ],

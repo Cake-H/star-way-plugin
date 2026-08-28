@@ -40,7 +40,7 @@ for (let attempt = 0; attempt < 5 && !done; attempt++) {
           const items = list && list.shadowRoot ? Array.from(list.shadowRoot.querySelectorAll('extensions-item')) : [];
           for (const it of items) {
             const name = it.shadowRoot && it.shadowRoot.querySelector('#name');
-            if (name && name.textContent.includes('智能投递助手')) {
+            if (name && name.textContent.includes('智能求职助手')) {
               const btn = it.shadowRoot.querySelector('#dev-reload-button');
               if (btn) { btn.click(); return 'reloaded: ' + name.textContent.trim(); }
               return 'no reload button';
