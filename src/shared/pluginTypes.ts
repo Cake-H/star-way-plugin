@@ -127,6 +127,12 @@ export type PluginFieldAssignmentDto = {
    * 按对接说明 §7.6，执行时默认跳过不覆盖；由 SW 合并快照元数据时写入。
    */
   prefilledValue?: string | null;
+  /**
+   * 扩展内部字段（非后端契约）：日期区间拆步时同组另一半的值。
+   * date_start 步挂结束值、date_end 步挂开始值，供孤步（无批次 peer、
+   * 本行也无已提交值）重放完整「开始→结束」点选，见 expandAssignmentSteps。
+   */
+  peerDateValue?: string | null;
 };
 
 /** 只读/验证码/附件等需人工项，与 {@link PluginAutofillPlanResultVO#blockedFields} 对齐 */

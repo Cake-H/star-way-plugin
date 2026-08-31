@@ -747,7 +747,23 @@ export function expandAssignmentSteps(a: PluginFieldAssignmentDto): PluginFieldA
   );
   const steps = sorted.map((sub) => subToAssignment(a, sub));
   const startStep = synthDateStartStep(a, subs);
-  return startStep ? [startStep, ...steps] : steps;
+  const all = startStep ? [startStep, ...steps] : steps;
+  // 给 date_end 步挂载同组开始值：孤步（peer 未登记、本行亦无已提交值）也能
+  // 重放完整「开始→结束」点选 —— ud 面板重开后首击永远进入新的开始选择，
+  // 只点结束提交不上（详见 applyUdMonthRangePicker）。
+  // 注意只挂结束步：开始步若带结束值会一次性提交整个区间，随后的结束步
+  // 在本行无处可填，重解析会顺移到下一张卡片的空区间互踩（实测复现）。
+  const startVal = (
+    startStep?.value ??
+    subs.find((s) => (s.targetRole || "").toLowerCase() === "date_start")?.value ??
+    ""
+  ).trim();
+  if (startVal) {
+    for (const s of all) {
+      if ((s.targetRole || "").toLowerCase() === "date_end") s.peerDateValue = startVal;
+    }
+  }
+  return all;
 }
 
 /** 同 order 时按网申常见级联顺序：学校 → 学院 → 专业 → 学历 … */
@@ -807,6 +823,13 @@ export function sortAssignmentsByOrder(
     const oa = a.order ?? 10_000;
     const ob = b.order ?? 10_000;
     if (oa !== ob) return oa - ob;
+    // 同字段拆出的复合子步保持子角色顺序（先开始后结束）：日期区间若结束先行，
+    // 会落到尚无开始值的空行 —— ud 面板重开后首击永远进入新开始选择，只点结束
+    // 提交不上；且行兜底解析会把结束值抢写到上一张卡片的空槽（实测工作/项目
+    // 区间互踩标红）。子角色顺序在 expandAssignmentSteps 已排好，此处防重排破坏。
+    const ra = SUB_TARGET_ROLE_ORDER[(a.targetRole || "").toLowerCase()];
+    const rb = SUB_TARGET_ROLE_ORDER[(b.targetRole || "").toLowerCase()];
+    if (ra != null && rb != null && ra !== rb) return ra - rb;
     const ca = cascadeRank(a);
     const cb = cascadeRank(b);
     if (ca !== cb) return ca - cb;
@@ -1812,6 +1835,25 @@ async function applyUdMonthRangePicker(
       else endYm = endYm ?? pYm;
     }
   }
+  // 无 peer 提供另一半时，若另一半输入框已有提交值（上一步已填），以其为准
+  // 重放完整「开始→结束」点选：ud 区间面板重开后首个点击永远进入新的开始
+  // 选择，只点结束月会被当成新的开始，面板关闭后整个待选区间被丢弃 ——
+  // 结束值永远提交不上（重放/跨批次补填场景实测复现）。
+  if (!startYm && myRole === "date_end") {
+    const cur = parseYearMonth((startInput.value || "").trim());
+    if (cur) startYm = cur;
+  }
+  if (!endYm && myRole === "date_start" && endInput) {
+    const cur = parseYearMonth((endInput.value || "").trim());
+    if (cur) endYm = cur;
+  }
+  // 孤步最后兜底：用拆步时挂载的同组开始值（peerDateValue，仅 date_end 步携带），
+  // 保证单次点选也能凑齐「开始→结束」完整提交，而不是只点一半被面板丢弃。
+  if (!startYm && myRole === "date_end" && a.peerDateValue) {
+    const pv = a.peerDateValue.trim();
+    const pp = parseIsoLikeDate(pv);
+    startYm = pp ? { y: pp.y, m: pp.m } : parseYearMonth(pv);
+  }
   console.log(`[sa-dd] ud range ${a.labelText}=${a.value} role=${myRole} start=${startYm ? `${startYm.y}-${startYm.m}` : "-"} end=${endYm ? `${endYm.y}-${endYm.m}` : "-"}`);
 
   // 打开面板：面板绑定在获得焦点的半区 —— 有开始值就开始输入框，否则结束输入框
@@ -1867,6 +1909,27 @@ async function applyUdMonthRangePicker(
   return ownOk;
 }
 
+/**
+ * 重解析出的输入框是否是区间壳里正确的那一半：
+ * date_start 必须是壳内第一个输入框，date_end 必须是最后一个，
+ * 防止二次解析把开始值写进结束框（或反之）。
+ */
+function dateHalfMatchesRole(
+  input: HTMLInputElement,
+  role: "date_start" | "date_end" | null
+): boolean {
+  if (!role) return true;
+  const shell =
+    input.closest(".throne-biz-date-range-picker-wrapper") ??
+    input.closest(DATE_PICKER_HOST_SEL);
+  if (!shell) return true;
+  const inputs = Array.from(shell.querySelectorAll("input")).filter(
+    (i): i is HTMLInputElement => i instanceof HTMLInputElement
+  );
+  if (inputs.length < 2 || !inputs.includes(input)) return true;
+  return role === "date_start" ? inputs[0] === input : inputs[inputs.length - 1] === input;
+}
+
 async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
   const val = (a.value ?? "").trim();
   if (!val) return false;
@@ -1890,7 +1953,7 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     console.log(`[sa-dd] date target miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
     return false;
   }
-  const ctrl = resolveNativeFillElement(matched);
+  let ctrl = resolveNativeFillElement(matched);
   if (!(ctrl instanceof HTMLInputElement)) {
     console.log(`[sa-dd] date ctrl miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
     return false;
@@ -1898,9 +1961,36 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
   if (isFillMarked(ctrl)) {
     // 区间配对流程可能已把本半区一并提交：值符合即视为成功，
     // 避免重复开面板，也避免另一半自己的 step 误报失败
-    if (parts) return inputValueLooksLikeDate(ctrl, parts);
-    if (ym) return inputValueLooksLikeYearMonth(ctrl, ym);
-    return false;
+    if (parts && inputValueLooksLikeDate(ctrl, parts)) return true;
+    if (ym && inputValueLooksLikeYearMonth(ctrl, ym)) return true;
+    if (!parts && !ym) return false;
+    // 标记在但值不符：解析漂移（选择器瞬态失效后标签兜底落到上一张卡片
+    // 已填好的同名字段）或上一轮填入失败留下的空值标记（ud 失焦还原）。
+    const curV = (ctrl.value || "").trim();
+    console.log(
+      `[sa-dd] date marked-mismatch ${a.labelText}=${val} role=${a.targetRole || "-"} cur=${curV || "(空)"} → 排除已填控件重解析`
+    );
+    const rematched = resolveVisibleFieldElement(
+      a.selector,
+      a.labelText,
+      a.compoundSegment,
+      a.clientFieldKey,
+      { skipFilledControls: true }
+    );
+    const alt = rematched ? resolveNativeFillElement(rematched) : null;
+    if (
+      alt instanceof HTMLInputElement &&
+      alt !== ctrl &&
+      !isFillMarked(alt) &&
+      dateHalfMatchesRole(alt, dateRoleOf(a))
+    ) {
+      ctrl = alt;
+    } else if (!curV) {
+      // 空值标记 = 失败残留，放行重试本控件
+      ctrl.removeAttribute(FILL_MARK);
+    } else {
+      return false;
+    }
   }
 
   // 字节 throne/ud 月份区间：键入不提交（失焦还原），必须走面板点选

@@ -503,11 +503,28 @@ export function resolveVisibleFieldElement(
   selector: string | null | undefined,
   labelText: string | null | undefined,
   compoundSegment: string | null | undefined,
-  clientFieldKey: string | null | undefined
+  clientFieldKey: string | null | undefined,
+  opts?: { skipFilledControls?: boolean }
 ): Element | null {
   const label = norm(labelText || "");
   const selKey = selector?.trim() || "";
   const origin = selKey ? snapshotFieldPositions.get(selKey) : undefined;
+
+  // 二次解析模式：跳过本插件已成功填入的控件（带 data-sa-filled 且有值）。
+  // 同名题面（各经历卡片共享「起止时间」「描述」）在选择器瞬态失效时，
+  // 标签兜底会落到上一张卡片已填好的输入框 → 静默误判失败；
+  // 排除已填控件后兜底才能落到本卡片真正的空框上。
+  const isFilledForeign = (n: HTMLElement): boolean => {
+    if (!opts?.skipFilledControls) return false;
+    if (!n.hasAttribute("data-sa-filled")) return false;
+    if (
+      n instanceof HTMLInputElement ||
+      n instanceof HTMLTextAreaElement
+    ) {
+      return (n.value || "").trim().length > 0;
+    }
+    return false;
+  };
 
   const absPos = (el: HTMLElement): { top: number; left: number } => {
     const r = el.getBoundingClientRect();
@@ -529,6 +546,7 @@ export function resolveVisibleFieldElement(
       const passing: { el: HTMLElement; exact: boolean }[] = [];
       for (const hit of hits) {
         if (!(hit instanceof HTMLElement) || !isFieldControlVisible(hit)) continue;
+        if (isFilledForeign(hit)) continue;
         let ok = true;
         let exact = false;
         // 题面校验：React 重渲染后路径选择器可能命中同页其他字段
@@ -563,7 +581,7 @@ export function resolveVisibleFieldElement(
   if (!label) return null;
   const moduleIndex = parseModuleIndexFromClientKey(clientFieldKey);
 
-  type Cand = { el: HTMLElement; top: number; left: number; dist: number; exact: boolean };
+  type Cand = { el: HTMLElement; top: number; left: number; dist: number; exact: boolean; filled: boolean };
   const cands: Cand[] = [];
 
   const walk = (scope: Document | ShadowRoot) => {
@@ -616,6 +634,7 @@ export function resolveVisibleFieldElement(
         left: r.left,
         dist: distToOrigin(n),
         exact: cap.replace(/[*＊:：\s]/g, "").trim() === label,
+        filled: isFilledForeign(n),
       });
     });
     scope.querySelectorAll("*").forEach((el) => {
@@ -639,14 +658,19 @@ export function resolveVisibleFieldElement(
   // 快照原位置就近归位：跨块同名题面（项目/实习/工作块各自的「描述」）歧义时，
   // 快照时记录的元素位置是最可靠的身份信息 —— 页面在采集与写回之间位置不变
   if (origin) {
-    let best = cands[0]!;
-    for (const c of cands) if (c.dist < best.dist) best = c;
+    const pool = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
+    if (!pool.length) return null;
+    let best = pool[0]!;
+    for (const c of pool) if (c.dist < best.dist) best = c;
     return best.el;
   }
 
-  if (moduleIndex != null && moduleIndex < cands.length) return cands[moduleIndex]!.el;
+  const unfilled = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
+  if (moduleIndex != null && moduleIndex < unfilled.length) return unfilled[moduleIndex]!.el;
   // 共享题面的日期区间（整行「起止时间」）：开始取行内最左、结束取最右，
-  // 避免两个 subAssignment 写进同一个日期框互相覆盖
+  // 避免两个 subAssignment 写进同一个日期框互相覆盖。
+  // 二次解析（skipFilledControls）时按行分组后从未填成员中挑选；整行都已填
+  // （上一张卡片已填好的同名字段）则跳过该行，落到本卡片真正的空框上。
   if (
     (compoundSegment === "date_start" || compoundSegment === "date_end") &&
     cands.length > 1
@@ -655,11 +679,15 @@ export function resolveVisibleFieldElement(
       const row = c.el.closest("[class*='form-item'], [data-form-field-id], tr");
       if (!row) continue;
       const inRow = cands.filter((o) => row.contains(o.el));
-      if (inRow.length >= 2) {
-        return (compoundSegment === "date_end" ? inRow[inRow.length - 1] : inRow[0])!.el;
-      }
+      if (inRow.length < 2) continue;
+      const usable = inRow.filter((o) => !o.filled);
+      if (!usable.length) continue;
+      return (compoundSegment === "date_end" ? usable[usable.length - 1] : usable[0])!.el;
     }
-    return (compoundSegment === "date_end" ? cands[cands.length - 1] : cands[0])!.el;
+    const pool = opts?.skipFilledControls ? unfilled : cands;
+    if (!pool.length) return null;
+    return (compoundSegment === "date_end" ? pool[pool.length - 1] : pool[0])!.el;
   }
-  return cands[0]!.el;
+  if (opts?.skipFilledControls && !unfilled.length) return null;
+  return (opts?.skipFilledControls ? unfilled : cands)[0]!.el;
 }

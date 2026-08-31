@@ -232,15 +232,15 @@
     return s.replace(/\s+/g, " ").replace(/[（(]/g, "(").replace(/[）)]/g, ")").trim().toLowerCase();
   }
   var SELECT_ALIAS_GROUPS = [
-    ["男", "male", "m"],
-    ["女", "female", "f"],
-    ["本科", "学士", "大学本科", "bachelor"],
-    ["硕士", "研究生", "master"],
-    ["博士", "phd", "doctor"],
-    ["是", "yes", "true", "1"],
-    ["否", "no", "false", "0"],
-    ["+86", "86", "中国", "中国大陆", "china", "中国大陆(+86)"],
-    ["中国居民身份证", "身份证", "居民身份证"]
+    ["\u7537", "male", "m"],
+    ["\u5973", "female", "f"],
+    ["\u672C\u79D1", "\u5B66\u58EB", "\u5927\u5B66\u672C\u79D1", "bachelor"],
+    ["\u7855\u58EB", "\u7814\u7A76\u751F", "master"],
+    ["\u535A\u58EB", "phd", "doctor"],
+    ["\u662F", "yes", "true", "1"],
+    ["\u5426", "no", "false", "0"],
+    ["+86", "86", "\u4E2D\u56FD", "\u4E2D\u56FD\u5927\u9646", "china", "\u4E2D\u56FD\u5927\u9646(+86)"],
+    ["\u4E2D\u56FD\u5C45\u6C11\u8EAB\u4EFD\u8BC1", "\u8EAB\u4EFD\u8BC1", "\u5C45\u6C11\u8EAB\u4EFD\u8BC1"]
   ];
   function selectAliases(val) {
     const nv = normalizeForMatch(val);
@@ -813,10 +813,18 @@
   }
   var GENERIC_CAPTION_RE = /^(请输入|请选择|请填写|请搜索|输入|选择|填写|搜索|搜索关键词|关键字|关键词|please(enter|input|select|search)?|enter|input|select|search|keyword)?$/i;
   var SELECTOR_DRIFT_TOLERANCE_PX = 150;
-  function resolveVisibleFieldElement(selector, labelText, compoundSegment, clientFieldKey) {
+  function resolveVisibleFieldElement(selector, labelText, compoundSegment, clientFieldKey, opts) {
     const label = norm(labelText || "");
     const selKey = selector?.trim() || "";
     const origin = selKey ? snapshotFieldPositions.get(selKey) : void 0;
+    const isFilledForeign = (n) => {
+      if (!opts?.skipFilledControls) return false;
+      if (!n.hasAttribute("data-sa-filled")) return false;
+      if (n instanceof HTMLInputElement || n instanceof HTMLTextAreaElement) {
+        return (n.value || "").trim().length > 0;
+      }
+      return false;
+    };
     const absPos = (el) => {
       const r = el.getBoundingClientRect();
       return { top: r.top + window.scrollY, left: r.left + window.scrollX };
@@ -832,6 +840,7 @@
         const passing = [];
         for (const hit of hits) {
           if (!(hit instanceof HTMLElement) || !isFieldControlVisible(hit)) continue;
+          if (isFilledForeign(hit)) continue;
           let ok = true;
           let exact = false;
           if (label) {
@@ -894,7 +903,8 @@
           top: r.top,
           left: r.left,
           dist: distToOrigin(n),
-          exact: cap.replace(/[*＊:：\s]/g, "").trim() === label
+          exact: cap.replace(/[*＊:：\s]/g, "").trim() === label,
+          filled: isFilledForeign(n)
         });
       });
       scope.querySelectorAll("*").forEach((el) => {
@@ -910,23 +920,30 @@
     cands.sort((a, b) => a.top - b.top || a.left - b.left);
     if (!cands.length) return null;
     if (origin) {
-      let best = cands[0];
-      for (const c of cands) if (c.dist < best.dist) best = c;
+      const pool = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
+      if (!pool.length) return null;
+      let best = pool[0];
+      for (const c of pool) if (c.dist < best.dist) best = c;
       return best.el;
     }
-    if (moduleIndex != null && moduleIndex < cands.length) return cands[moduleIndex].el;
+    const unfilled = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
+    if (moduleIndex != null && moduleIndex < unfilled.length) return unfilled[moduleIndex].el;
     if ((compoundSegment === "date_start" || compoundSegment === "date_end") && cands.length > 1) {
       for (const c of cands) {
         const row = c.el.closest("[class*='form-item'], [data-form-field-id], tr");
         if (!row) continue;
         const inRow = cands.filter((o) => row.contains(o.el));
-        if (inRow.length >= 2) {
-          return (compoundSegment === "date_end" ? inRow[inRow.length - 1] : inRow[0]).el;
-        }
+        if (inRow.length < 2) continue;
+        const usable = inRow.filter((o) => !o.filled);
+        if (!usable.length) continue;
+        return (compoundSegment === "date_end" ? usable[usable.length - 1] : usable[0]).el;
       }
-      return (compoundSegment === "date_end" ? cands[cands.length - 1] : cands[0]).el;
+      const pool = opts?.skipFilledControls ? unfilled : cands;
+      if (!pool.length) return null;
+      return (compoundSegment === "date_end" ? pool[pool.length - 1] : pool[0]).el;
     }
-    return cands[0].el;
+    if (opts?.skipFilledControls && !unfilled.length) return null;
+    return (opts?.skipFilledControls ? unfilled : cands)[0].el;
   }
 
   // src/shared/domStable.ts
@@ -1282,7 +1299,7 @@
       for (const k of keys) {
         if (!k) continue;
         if (t === k || ts === k) return true;
-        if (t.startsWith(`${k} `) || t.startsWith(`${k}*`) || t.startsWith(`${k}＊`))
+        if (t.startsWith(`${k} `) || t.startsWith(`${k}*`) || t.startsWith(`${k}\uFF0A`))
           return true;
       }
       return false;
@@ -1462,7 +1479,7 @@
   };
   function subToAssignment(parent, sub) {
     const role = (sub.targetRole || "").trim();
-    const roleHint = role ? `「${role}」` : "";
+    const roleHint = role ? `\u300C${role}\u300D` : "";
     const baseHint = sub.labelText && sub.labelText.trim() || parent.labelText && parent.labelText.trim() || parent.selector?.slice(0, 36) || "";
     const mergedHint = [roleHint, baseHint].filter(Boolean).join(" ");
     return {
@@ -1510,7 +1527,14 @@
     );
     const steps = sorted.map((sub) => subToAssignment(a, sub));
     const startStep = synthDateStartStep(a, subs);
-    return startStep ? [startStep, ...steps] : steps;
+    const all = startStep ? [startStep, ...steps] : steps;
+    const startVal = (startStep?.value ?? subs.find((s) => (s.targetRole || "").toLowerCase() === "date_start")?.value ?? "").trim();
+    if (startVal) {
+      for (const s of all) {
+        if ((s.targetRole || "").toLowerCase() === "date_end") s.peerDateValue = startVal;
+      }
+    }
+    return all;
   }
   var CASCADE_LABEL_RANK = [
     [/学校|school/i, 10],
@@ -1556,6 +1580,9 @@
       const oa = a.order ?? 1e4;
       const ob = b.order ?? 1e4;
       if (oa !== ob) return oa - ob;
+      const ra = SUB_TARGET_ROLE_ORDER[(a.targetRole || "").toLowerCase()];
+      const rb = SUB_TARGET_ROLE_ORDER[(b.targetRole || "").toLowerCase()];
+      if (ra != null && rb != null && ra !== rb) return ra - rb;
       const ca = cascadeRank(a);
       const cb = cascadeRank(b);
       if (ca !== cb) return ca - cb;
@@ -1721,20 +1748,20 @@
     return mode ? { ...a, interactionMode: mode } : a;
   }
   var VALUE_ALIAS_GROUPS = [
-    ["男", "male", "m"],
-    ["女", "female", "f"],
-    ["本科", "学士", "大学本科", "bachelor"],
-    ["硕士", "研究生", "master"],
-    ["博士", "phd", "doctor"],
-    ["是", "yes", "true", "1"],
-    ["否", "no", "false", "0"],
-    ["+86", "86", "中国", "中国大陆", "china", "中国大陆（+86）"],
-    ["中国居民身份证", "身份证", "居民身份证", "大陆身份证"],
-    ["cet-6", "cet6", "英语六级", "六级", "大学英语六级"],
-    ["cet-4", "cet4", "英语四级", "四级"],
-    ["实习", "intern", "internship", "INTERN"],
-    ["全职", "正式", "full-time", "fulltime"],
-    ["20%", "前20%", "前 20%", "20%以内"]
+    ["\u7537", "male", "m"],
+    ["\u5973", "female", "f"],
+    ["\u672C\u79D1", "\u5B66\u58EB", "\u5927\u5B66\u672C\u79D1", "bachelor"],
+    ["\u7855\u58EB", "\u7814\u7A76\u751F", "master"],
+    ["\u535A\u58EB", "phd", "doctor"],
+    ["\u662F", "yes", "true", "1"],
+    ["\u5426", "no", "false", "0"],
+    ["+86", "86", "\u4E2D\u56FD", "\u4E2D\u56FD\u5927\u9646", "china", "\u4E2D\u56FD\u5927\u9646\uFF08+86\uFF09"],
+    ["\u4E2D\u56FD\u5C45\u6C11\u8EAB\u4EFD\u8BC1", "\u8EAB\u4EFD\u8BC1", "\u5C45\u6C11\u8EAB\u4EFD\u8BC1", "\u5927\u9646\u8EAB\u4EFD\u8BC1"],
+    ["cet-6", "cet6", "\u82F1\u8BED\u516D\u7EA7", "\u516D\u7EA7", "\u5927\u5B66\u82F1\u8BED\u516D\u7EA7"],
+    ["cet-4", "cet4", "\u82F1\u8BED\u56DB\u7EA7", "\u56DB\u7EA7"],
+    ["\u5B9E\u4E60", "intern", "internship", "INTERN"],
+    ["\u5168\u804C", "\u6B63\u5F0F", "full-time", "fulltime"],
+    ["20%", "\u524D20%", "\u524D 20%", "20%\u4EE5\u5185"]
   ];
   function expandValueVariants(target) {
     const v = normLabelText(target);
@@ -2100,7 +2127,7 @@
         for (const btn of btns) {
           if (!(btn instanceof HTMLElement)) continue;
           const t = (btn.textContent || "").trim();
-          if (t === "确定" || t === "确认" || t === "OK" || t === "ok") {
+          if (t === "\u786E\u5B9A" || t === "\u786E\u8BA4" || t === "OK" || t === "ok") {
             const st = window.getComputedStyle(btn);
             if (st.display !== "none" && st.visibility !== "hidden") return btn;
           }
@@ -2191,7 +2218,7 @@
       const st = window.getComputedStyle(cell);
       if (st.display === "none" || st.visibility === "hidden") continue;
       const t = (cell.textContent || "").replace(/\s+/g, " ").trim();
-      if (t === needle || t === padded || t === `${month}月` || t === `${padded}月`) {
+      if (t === needle || t === padded || t === `${month}\u6708` || t === `${padded}\u6708`) {
         await humanClick(cell);
         await sleep(200);
         return true;
@@ -2239,7 +2266,7 @@
     if (readYear() !== ym.y) return false;
     const cells = Array.from(cal.querySelectorAll(".mtd-month-panel-list-data"));
     const target = cells.find(
-      (c) => (c.textContent || "").replace(/\s+/g, "") === `${ym.m}月`
+      (c) => (c.textContent || "").replace(/\s+/g, "") === `${ym.m}\u6708`
     );
     if (!(target instanceof HTMLElement)) return false;
     await humanClick(target);
@@ -2297,7 +2324,7 @@
     return false;
   }
   async function udMonthPanelClickMonth(panel, month) {
-    const labels = [`${String(month).padStart(2, "0")}月`, `${month}月`];
+    const labels = [`${String(month).padStart(2, "0")}\u6708`, `${month}\u6708`];
     const cells = panel.querySelectorAll(".ud__picker-month-panel-cell");
     for (const c of cells) {
       if (!(c instanceof HTMLElement)) continue;
@@ -2344,6 +2371,19 @@
         if (peerRole === "date_start") startYm = startYm ?? pYm;
         else endYm = endYm ?? pYm;
       }
+    }
+    if (!startYm && myRole === "date_end") {
+      const cur = parseYearMonth((startInput.value || "").trim());
+      if (cur) startYm = cur;
+    }
+    if (!endYm && myRole === "date_start" && endInput) {
+      const cur = parseYearMonth((endInput.value || "").trim());
+      if (cur) endYm = cur;
+    }
+    if (!startYm && myRole === "date_end" && a.peerDateValue) {
+      const pv = a.peerDateValue.trim();
+      const pp = parseIsoLikeDate(pv);
+      startYm = pp ? { y: pp.y, m: pp.m } : parseYearMonth(pv);
     }
     console.log(`[sa-dd] ud range ${a.labelText}=${a.value} role=${myRole} start=${startYm ? `${startYm.y}-${startYm.m}` : "-"} end=${endYm ? `${endYm.y}-${endYm.m}` : "-"}`);
     const openVia = startYm ? startInput : endInput ?? ctrl;
@@ -2400,6 +2440,16 @@
     console.log(`[sa-dd] ud range done ${a.labelText} ownOk=${ownOk} startVal=${startInput.value} endVal=${endInput ? endInput.value : "-"}`);
     return ownOk;
   }
+  function dateHalfMatchesRole(input, role) {
+    if (!role) return true;
+    const shell = input.closest(".throne-biz-date-range-picker-wrapper") ?? input.closest(DATE_PICKER_HOST_SEL);
+    if (!shell) return true;
+    const inputs = Array.from(shell.querySelectorAll("input")).filter(
+      (i) => i instanceof HTMLInputElement
+    );
+    if (inputs.length < 2 || !inputs.includes(input)) return true;
+    return role === "date_start" ? inputs[0] === input : inputs[inputs.length - 1] === input;
+  }
   async function applyDatePickerAssignment(a) {
     const val = (a.value ?? "").trim();
     if (!val) return false;
@@ -2417,15 +2467,34 @@
       console.log(`[sa-dd] date target miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
       return false;
     }
-    const ctrl = resolveNativeFillElement(matched);
+    let ctrl = resolveNativeFillElement(matched);
     if (!(ctrl instanceof HTMLInputElement)) {
       console.log(`[sa-dd] date ctrl miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
       return false;
     }
     if (isFillMarked(ctrl)) {
-      if (parts) return inputValueLooksLikeDate(ctrl, parts);
-      if (ym) return inputValueLooksLikeYearMonth(ctrl, ym);
-      return false;
+      if (parts && inputValueLooksLikeDate(ctrl, parts)) return true;
+      if (ym && inputValueLooksLikeYearMonth(ctrl, ym)) return true;
+      if (!parts && !ym) return false;
+      const curV = (ctrl.value || "").trim();
+      console.log(
+        `[sa-dd] date marked-mismatch ${a.labelText}=${val} role=${a.targetRole || "-"} cur=${curV || "(\u7A7A)"} \u2192 \u6392\u9664\u5DF2\u586B\u63A7\u4EF6\u91CD\u89E3\u6790`
+      );
+      const rematched = resolveVisibleFieldElement(
+        a.selector,
+        a.labelText,
+        a.compoundSegment,
+        a.clientFieldKey,
+        { skipFilledControls: true }
+      );
+      const alt = rematched ? resolveNativeFillElement(rematched) : null;
+      if (alt instanceof HTMLInputElement && alt !== ctrl && !isFillMarked(alt) && dateHalfMatchesRole(alt, dateRoleOf(a))) {
+        ctrl = alt;
+      } else if (!curV) {
+        ctrl.removeAttribute(FILL_MARK);
+      } else {
+        return false;
+      }
     }
     if (ym) {
       const udShell = ctrl.closest(".throne-biz-date-range-picker-wrapper");
@@ -2456,7 +2525,7 @@
         formatDateParts(parts, "-"),
         formatDateParts(parts, "/"),
         formatDateParts(parts, "."),
-        `${parts.y}年${parts.m}月${parts.d}日`
+        `${parts.y}\u5E74${parts.m}\u6708${parts.d}\u65E5`
       ];
       for (const text of candidates) {
         setInputValue(ctrl, text);
@@ -2485,7 +2554,7 @@
       const ymCandidates = [
         `${ym.y}-${String(ym.m).padStart(2, "0")}`,
         `${ym.y}/${String(ym.m).padStart(2, "0")}`,
-        `${ym.y}年${ym.m}月`
+        `${ym.y}\u5E74${ym.m}\u6708`
       ];
       for (const text of ymCandidates) {
         setInputValue(ctrl, text);
@@ -2970,16 +3039,16 @@
     "yes",
     "y",
     "checked",
-    "是",
-    "同意",
-    "确认",
-    "接受",
-    "有",
-    "需要",
-    "对",
-    "正确",
-    "√",
-    "✓"
+    "\u662F",
+    "\u540C\u610F",
+    "\u786E\u8BA4",
+    "\u63A5\u53D7",
+    "\u6709",
+    "\u9700\u8981",
+    "\u5BF9",
+    "\u6B63\u786E",
+    "\u221A",
+    "\u2713"
   ]);
   var CHECKABLE_FALSY_WORDS = /* @__PURE__ */ new Set([
     "false",
@@ -2988,15 +3057,15 @@
     "no",
     "n",
     "unchecked",
-    "否",
-    "不同意",
-    "不接受",
-    "不确认",
-    "无",
-    "没有",
-    "不需要",
-    "错",
-    "错误"
+    "\u5426",
+    "\u4E0D\u540C\u610F",
+    "\u4E0D\u63A5\u53D7",
+    "\u4E0D\u786E\u8BA4",
+    "\u65E0",
+    "\u6CA1\u6709",
+    "\u4E0D\u9700\u8981",
+    "\u9519",
+    "\u9519\u8BEF"
   ]);
   function interpretCheckableBoolean(val) {
     const v = normLabelText(val);
@@ -3398,10 +3467,10 @@
     };
     fire("pointerover");
     fire("mouseover");
-    await sleep(120);
+    await sleep(60);
     fire("pointerdown");
     fire("mousedown");
-    await sleep(80);
+    await sleep(40);
     fire("pointerup");
     fire("mouseup");
     fire("click");
@@ -3664,7 +3733,7 @@
       }
       markFilled(ctrl);
       dismissDateOverlay();
-      if (needsCascadeSettle(a)) await sleep(800);
+      if (needsCascadeSettle(a)) await sleep(500);
       return true;
     };
     const sampleList = a.optionLabelsSample ?? [];
@@ -3678,7 +3747,7 @@
       if (udRes === "no_match" && !/竞赛|证书|比赛|奖项|名称|award|certificate|competition|prize/i.test(
         `${a.labelText || ""} ${a.i18nLabel || ""}`
       )) {
-        console.log(`[sa-dd] ud fixed ${a.labelText}=${val} 选项名录无此值，快速失败`);
+        console.log(`[sa-dd] ud fixed ${a.labelText}=${val} \u9009\u9879\u540D\u5F55\u65E0\u6B64\u503C\uFF0C\u5FEB\u901F\u5931\u8D25`);
         return false;
       }
     }
@@ -3709,7 +3778,7 @@
       })();
       const isMultiPop = !!(dd && dd.querySelector('[class*="checkbox"], [class*="tree__node"], [class*="tree-node"]'));
       if (isMultiPop) {
-        console.log(`[sa-dd] multi parts ${a.labelText}=${val} → ${multiParts.join("+")}`);
+        console.log(`[sa-dd] multi parts ${a.labelText}=${val} \u2192 ${multiParts.join("+")}`);
         const committedCovers = (part) => {
           const c = refreshCtrl() ?? ctrl;
           if (normLabelText(comboboxCommittedText(c)).includes(normLabelText(part)))
@@ -3805,13 +3874,13 @@
           if (await verifyCommitted(fb, 900)) {
             markFilled(ctrl);
             dismissDateOverlay();
-            if (needsCascadeSettle(a)) await sleep(800);
+            if (needsCascadeSettle(a)) await sleep(500);
             return true;
           }
         } else {
           markFilled(ctrl);
           dismissDateOverlay();
-          if (needsCascadeSettle(a)) await sleep(800);
+          if (needsCascadeSettle(a)) await sleep(500);
           return true;
         }
       }
@@ -3832,13 +3901,13 @@
           if (await verifyCommitted(fb, 900)) {
             markFilled(ctrl);
             dismissDateOverlay();
-            if (needsCascadeSettle(a)) await sleep(800);
+            if (needsCascadeSettle(a)) await sleep(500);
             return true;
           }
         } else {
           markFilled(ctrl);
           dismissDateOverlay();
-          if (needsCascadeSettle(a)) await sleep(800);
+          if (needsCascadeSettle(a)) await sleep(500);
           return true;
         }
       }
@@ -3858,14 +3927,14 @@
       let opts = collectVisibleOptions(ctrl);
       if (opts.length === 0) {
         pressKeyOn(resolveTypeTarget(), "ArrowDown", "ArrowDown");
-        await sleep(600);
+        await sleep(400);
         opts = collectVisibleOptions(ctrl);
       }
       const other = opts.find(
         (o) => /^(其他|其它|other)$/i.test(optionText(o).replace(/[（(].*$/, "").trim())
       );
       if (other && other.isConnected) {
-        console.log(`[sa-dd] ${a.labelText}=${val} 无匹配选项，兜底选「${optionText(other)}」`);
+        console.log(`[sa-dd] ${a.labelText}=${val} \u65E0\u5339\u914D\u9009\u9879\uFF0C\u515C\u5E95\u9009\u300C${optionText(other)}\u300D`);
         const isUdItem = other.classList.contains("ud__select__list__item");
         if (isUdItem && other instanceof HTMLElement) await clickUdOptionItem(other);
         else await humanClick(other);
@@ -4221,8 +4290,8 @@
   async function applyAutofillAssignmentsProgressive(assignments, opts) {
     resetAutofillCascadeState();
     setDateRangePeersFromBatch(assignments);
-    const pauseBefore = opts.pauseBeforeWriteMs ?? 120;
-    const pauseAfter = opts.pauseAfterWriteMs ?? 90;
+    const pauseBefore = opts.pauseBeforeWriteMs ?? 60;
+    const pauseAfter = opts.pauseAfterWriteMs ?? 45;
     let applied = 0;
     let skipped = 0;
     const fieldResults = [];
@@ -4231,7 +4300,7 @@
     let index = 0;
     for (const a of ordered) {
       index++;
-      const hint = a.userHint && a.userHint.trim() || a.labelText && a.labelText.trim() || a.selector?.slice(0, 42) || `第 ${index} 项`;
+      const hint = a.userHint && a.userHint.trim() || a.labelText && a.labelText.trim() || a.selector?.slice(0, 42) || `\u7B2C ${index} \u9879`;
       opts.onStep?.({
         index,
         total,
