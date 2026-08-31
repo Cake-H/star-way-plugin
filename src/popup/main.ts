@@ -228,6 +228,14 @@ function render() {
 
   const idleCtaState = (): CtaState => (lastHasResume ? "ready" : "need-sync");
 
+  /** running 态按钮文案：提交/分析阶段与写入阶段分开提示 */
+  let ctaRunningLabel = "正在分析表单…";
+
+  const setCtaRunningLabel = (text: string) => {
+    ctaRunningLabel = text;
+    if (ctaState === "running") ctaLabel.textContent = text;
+  };
+
   function setCta(s: CtaState) {
     ctaState = s;
     if (ctaDoneTimer && s !== "done") {
@@ -241,7 +249,7 @@ function render() {
       s === "need-sync"
         ? "请先同步简历"
         : s === "running"
-          ? "正在分析表单…"
+          ? ctaRunningLabel
           : s === "done"
             ? "✓ 填入完成"
             : "智能一键填入";
@@ -642,6 +650,7 @@ function render() {
       setCta(idleCtaState());
     };
 
+    setCtaRunningLabel("正在分析表单…");
     setCta("running");
     setDesc("正在采集页面并提交任务…");
 
@@ -714,6 +723,7 @@ function render() {
         if (!newAssignments.length) return;
         partialApplying = true;
         try {
+          setCtaRunningLabel("正在逐个尝试填入表单…");
           setDesc(`增量写入中（已填 ${totalApplied} 格）…`);
           const pr = await sendBg<{
             ok: boolean;
@@ -833,6 +843,7 @@ function render() {
             return;
           }
 
+          setCtaRunningLabel("正在逐个尝试填入表单…");
           setDesc("方案已就绪，正在逐格写入页面…");
           let ar: {
             ok: boolean;
