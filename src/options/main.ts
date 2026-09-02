@@ -3,7 +3,7 @@ import { COSMIC_SCENE_HTML } from "../shared/cosmicScene";
 import type { SiteMappingRule } from "../shared/types";
 import { getMappings, saveMappings } from "../shared/storage";
 
-const LOGO = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2L12 2z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M19 3l.8 2.4L22 6l-2.2.6L19 9l-.8-2.4L16 6l2.2-.6L19 3z" fill="currentColor" opacity="0.85"/></svg>`;
+const LOGO = `<img src="/logo.png" alt="星途·智能求职助手" style="width:100%;height:100%;object-fit:contain;display:block" />`;
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 

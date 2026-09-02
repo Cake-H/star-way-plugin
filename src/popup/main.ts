@@ -70,7 +70,7 @@ function autofillPollErrorText(msg: string, code?: number | null): string {
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
 const ICONS = {
-  star: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2L12 2z" fill="currentColor"/></svg>`,
+  star: `<img src="/logo.png" alt="" style="width:100%;height:100%;object-fit:contain;display:block" />`,
   chev: `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
 } as const;
 

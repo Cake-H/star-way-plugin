@@ -134,13 +134,7 @@ body:has(.options-page)::before {
   flex: none;
   width: 16px;
   height: 16px;
-  color: var(--primary);
   display: flex;
-}
-
-.tb-star svg {
-  width: 16px;
-  height: 16px;
 }
 
 .tb-title {
