@@ -98,6 +98,8 @@ const SECTION_TITLE_SELECTOR = [
   ".model_title",
   "div.model_title",
   "[class*='model_title']",
+  /** Moka：模块标题容器为 .blockTitle-*（其内 span 才是文字） */
+  "[class*='blockTitle']",
 ].join(",");
 
 const ADD_CANDIDATE_SELECTOR = [
@@ -441,6 +443,10 @@ function findSectionScopeForTitleDeep(needle: string): Element | null {
     const text = (node.textContent || "").replace(/\s+/g, " ").trim();
     if (text.length > 140) continue;
     if (!text.includes(needle)) continue;
+    // Moka：模块容器是 .apply-block-*，必须先于通用 [class*='block'] ——
+    // 否则 closest 会先命中标题自身的 blockTitle-*（只是标题栏，数不到已有行）
+    const mokaBlock = node.closest("[class*='apply-block-']");
+    if (mokaBlock) return mokaBlock;
     const scope =
       node.closest(
         ".resume-module, .resume-section, section, fieldset, [class*='ResumeModule'], [class*='resume-module'], [class*='FormSection'], [class*='form-section'], [data-section], [class*='block'], [class*='Block'], [class*='formily'], [class*='Formily'], [class*='byted'], [class*='mtd-'], [class*='lion-'], [class*='arco-form'], [class*='semi-form'], [class*='ant-form'], .model_edit, [class*='model_edit'], [class*='experience_edit'], .resume_detail_edit, .resume_main"

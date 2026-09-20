@@ -54,6 +54,8 @@ const FIELD_ROW_SELECTORS = [
   "[class*='FieldWrapper']",
   ".ud-formily-item",
   "[data-form-field-id]",
+  /** Moka：字段行容器（勿用复数 apply-fields-，那是条目容器） */
+  "[class*='apply-field-']",
   ".field-row",
   ".form-group",
   ".input-group",
@@ -167,6 +169,19 @@ function resolveFieldCaption(el: HTMLElement): string {
         /* ignore */
       }
     }
+  }
+
+  /**
+   * Moka（mokahr.com，SHEIN/蔚来/小米等上百家公司校招用它）：字段容器是
+   * [class*=apply-field-]，题面在其中的 [class*=title-] 节点。必须在
+   * closest("label") 之前——Moka 的 sd-Select 用 <label> 做控件壳，壳文本是
+   * 「请选择」类占位值，先走到 label 分支会把占位文案当成题面。
+   */
+  const mokaField = el.closest("[class*='apply-field-']");
+  if (mokaField) {
+    const t = mokaField.querySelector("[class*='title-']");
+    const c = cleanCaption(t?.textContent);
+    if (c) return c;
   }
 
   const labAnc = el.closest("label");
@@ -610,7 +625,7 @@ function findRowPseudoSelectHosts(row: Element): HTMLElement[] {
   row.querySelectorAll('[role="combobox"]').forEach((n) => push(n));
   row
     .querySelectorAll(
-      ".semi-select, .arco-select-single, .arco-select-view-single, .mtd-select, [class*='SelectView']"
+      ".semi-select, .arco-select-single, .arco-select-view-single, .mtd-select, [class*='SelectView'], [class*='sd-Select-container']"
     )
     .forEach((n) => {
       if (!(n instanceof HTMLElement)) return;
@@ -622,7 +637,7 @@ function findRowPseudoSelectHosts(row: Element): HTMLElement[] {
 
 function isInsidePseudoSelectChrome(el: HTMLElement, row: Element): boolean {
   const host = el.closest(
-    '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select'
+    '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, [class*="sd-Select-container"]'
   );
   return !!(host && row.contains(host));
 }
@@ -736,7 +751,7 @@ function inferInteractionMode(
   if (el.getAttribute("aria-haspopup") === "listbox") return "combobox_typeahead";
   if (
     el.closest(
-      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select'
+      '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="sd-Select-container"]'
     )
   )
     return "combobox_typeahead";
@@ -761,7 +776,7 @@ function inferInteractionMode(
  */
 /** 日期选择器外壳（Semi/Arco/Ant/美团/饿了么/京东/TDesign/Naive 等） */
 const DATE_PICKER_SHELL_SEL =
-  '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"], [class*="date-range-picker"], [class*="DateRangePicker"], [class*="range-picker"], [class*="RangePicker"]';
+  '.semi-datepicker, .arco-picker, .ant-picker, .mtd-date-picker, .lion-date-picker, .el-date-editor, .el-date-picker, .t-date-picker, .n-date-picker, [class*="DatePicker"], [class*="date-picker"], [class*="Datepicker"], [class*="date-editor"], [class*="DateEditor"], [class*="date-range-picker"], [class*="DateRangePicker"], [class*="range-picker"], [class*="RangePicker"], [class*="month-range-select"]';
 
 /** 输入框是否日期语义（picker 外壳 / type=date|month / 占位符日期样） */
 function isDateLikeInput(inp: HTMLInputElement): boolean {
@@ -927,6 +942,9 @@ const OPTION_SAMPLE_SEL =
     "[class*='select__option']",
     "[class*='select-item']",
     "[class*='tree__node']",
+    /** Moka sd-Select 选项行 / 菜单项 */
+    "[class*='sd-Select-common-item']",
+    "[class*='sd-Menu-content-item']",
   ].join(",");
 
 /**
@@ -952,6 +970,8 @@ const TYPEAHEAD_POPUP_SEL = [
   "[class*='treeSelect__overlay']",
   "[class*='tree-select__overlay']",
   "[class*='TreeSelectOverlay']",
+  /** Moka sd-Dropdown 弹层 */
+  "[class*='sd-Dropdown-dropdown']",
 ].join(",");
 
 function isElementVisibleDeep(n: Element): boolean {
@@ -1277,7 +1297,7 @@ export async function enrichSnapshotWithDropdownSamples(
     if (!(ctrl instanceof HTMLInputElement)) continue;
     const host =
       ctrl.closest(
-        '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select'
+        '[role="combobox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, [class*="sd-Select-container"]'
       ) ?? ctrl;
     if (!(host instanceof HTMLElement)) continue;
 
@@ -1699,10 +1719,45 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
       }
       if (!el) continue;
 
+      /**
+       * Moka month-range-select：一个壳内「年/月」输入各一对（+「至今」勾选框）。
+       * 年月各自是可过滤的 sd-Select 下拉，占位符只有「年」「月」无题面语义 ——
+       * 快照只保留「年」输入作为 date_start/date_end 代表控件（写回时联动同半区
+       * 的月输入），月输入与至今勾选不采集，避免给 LLM 喂垃圾题面。
+       */
+      const mokaRange = el.closest("[class*='month-range-select']");
+      if (mokaRange && el instanceof HTMLInputElement) {
+        if ((el.type || "").toLowerCase() === "checkbox") continue;
+        const ph = (el.getAttribute("placeholder") || "").trim();
+        if (ph === "月") continue;
+      }
+
       const formilyHost = el.closest("[data-form-field-id]");
       const rowForCompound = findFieldRowRoot(el) ?? (formilyHost instanceof Element ? formilyHost : null);
       let compoundSegment = inferCompoundSegment(el, rowForCompound);
-      if (!compoundSegment && el instanceof HTMLInputElement) {
+      /**
+       * Moka month-range 的年输入按壳内位置定半区（必须先于行级日期推断）：
+       * 行级排序把「起年/起月/止年/止月」排成 4 个，止年（index 2）拿不到分段；
+       * 且单段月选（获奖时间，壳内仅 1 个年输入）会被行级推断误标 date_start，
+       * 触发成对补采把「月」输入补成 date_end。
+       */
+      if (!compoundSegment && mokaRange && el instanceof HTMLInputElement) {
+        const ph = (el.getAttribute("placeholder") || "").trim();
+        if (ph === "年") {
+          const years = Array.from(mokaRange.querySelectorAll("input")).filter(
+            (i): i is HTMLInputElement =>
+              i instanceof HTMLInputElement &&
+              (i.getAttribute("placeholder") || "").trim() === "年" &&
+              isVisible(i)
+          );
+          if (years.length >= 2) {
+            const idx = years.indexOf(el);
+            if (idx === 0) compoundSegment = "date_start";
+            else if (idx === years.length - 1) compoundSegment = "date_end";
+          }
+          // years.length === 1：单段月选，保持无分段
+        }
+      } else if (!compoundSegment && el instanceof HTMLInputElement) {
         compoundSegment = inferDateCompoundSegment(el);
       }
       if (formilyHost instanceof HTMLElement) {

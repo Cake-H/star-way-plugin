@@ -856,6 +856,23 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
 
   const ctrl = resolveNativeFillElement(matched);
 
+  /**
+   * Moka sd-Select 外壳禁直写：下拉值必须点选选项提交，纯文本路径把值打进
+   * 搜索框只会留下垃圾文本（失焦清空/残留搜索词，实测「读写」框被写入邮箱串）。
+   * 走到这里说明下拉路径没接住（值与选项无关等），拒绝直写、交人工处理。
+   * 仅对 sd-Select 壳内的 text 类输入生效，其他平台与普通 Moka 文本框不受影响。
+   */
+  if (
+    ctrl instanceof HTMLInputElement &&
+    !/^(checkbox|radio|hidden|file|button|submit)$/i.test(ctrl.type || "text") &&
+    ctrl.closest('[class*="sd-Select-container"]')
+  ) {
+    console.log(
+      `[sa-dd] refuse raw-write into moka select ${a.labelText}=${val.slice(0, 24)}`
+    );
+    return false;
+  }
+
   if (ctrl) {
     if (isFillMarked(ctrl)) {
       return tryFillByLabelText(a.labelText, val);
@@ -969,10 +986,13 @@ const TYPEAHEAD_OPTION_SEL = [
   "[class*='select__list__item']",
   "[class*='SelectItem']",
   "[class*='tree__node']",
+  /** Moka sd-Select 选项行 / 菜单项 */
+  "[class*='sd-Select-common-item']",
+  "[class*='sd-Menu-content-item']",
 ].join(",");
 
 const COMBOBOX_SHELL_SEL =
-  '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, .ud__select, [class*="SelectTrigger"], [class*="select-trigger"]';
+  '[role="combobox"], [aria-haspopup="listbox"], .semi-select, .arco-select-single, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .el-cascader, .t-select, .n-select, .n-base-selection, .byted-select, .ud-select, .ud__select, [class*="SelectTrigger"], [class*="select-trigger"], [class*="sd-Select-container"]';
 
 /** 级联选择器外壳（Element/Ant/Semi/Arco/Naive/TDesign cascader） */
 const CASCADER_SHELL_SEL =
@@ -1321,6 +1341,8 @@ const DATE_PICKER_HOST_SEL = [
   '[class*="DatePicker"]',
   '[class*="date-picker"]',
   '[class*="range-picker"]',
+  /** Moka 月份区间（年/月成对的可过滤下拉，无日历面板） */
+  "[class*='month-range-select']",
 ].join(",");
 
 // ================= 日期区间配对（targetRole=date_start/date_end） =================
@@ -1930,6 +1952,112 @@ function dateHalfMatchesRole(
   return role === "date_start" ? inputs[0] === input : inputs[inputs.length - 1] === input;
 }
 
+/**
+ * Moka（mokahr.com）month-range-select：起止各「年 + 月」一对可过滤的 sd-Select
+ * 下拉（无日历面板，通用 date_picker 面板路径不适用），外加「至今」勾选框。
+ * 写回策略：
+ * - 值非日期且为「至今」语义 → 勾选壳内 checkbox；
+ * - 否则以 ctrl（快照保留的「年」输入）定位半区：年输入过滤点选年份、同半区
+ *   月输入过滤点选月份（月份选项可能是 9 / 09 / 9月，按候选逐个试）。
+ */
+async function applyMokaMonthRangeHalf(
+  a: PluginFieldAssignmentDto,
+  shell: HTMLElement,
+  ctrl: HTMLInputElement,
+  ym: { y: number; m: number } | null,
+  rawVal: string
+): Promise<boolean> {
+  const inputsOf = (ph: string): HTMLInputElement[] =>
+    Array.from(shell.querySelectorAll("input")).filter(
+      (i): i is HTMLInputElement =>
+        i instanceof HTMLInputElement &&
+        (i.placeholder || "").trim() === ph &&
+        isRoughlyVisible(i)
+    );
+  const yearInputs = inputsOf("年");
+  const monthInputs = inputsOf("月");
+
+  if (!ym) {
+    if (!/至今|今|now|present/i.test(rawVal)) return false;
+    const cb = shell.querySelector('input[type="checkbox"]');
+    if (!(cb instanceof HTMLInputElement)) return false;
+    if (!cb.checked) {
+      await humanClick(cb);
+      await sleep(220);
+    }
+    if (cb.checked) {
+      markFilled(ctrl);
+      console.log(`[sa-dd] moka month-range 至今 checked ${a.labelText}`);
+      return true;
+    }
+    return false;
+  }
+
+  if (!yearInputs.length) return false;
+  // ctrl 即快照保留的本半区「年」输入；解析漂移兜底取首个
+  const halfIdx = Math.max(0, yearInputs.indexOf(ctrl));
+  const yInp = yearInputs[halfIdx]!;
+  const mInp = monthInputs.length
+    ? monthInputs[Math.min(halfIdx, monthInputs.length - 1)]!
+    : null;
+
+  /** 打开 → 键入过滤 → 点选项 → 按壳 display-value 复核（实测 Moka 落值后 input 清空、值进 display-value 壳） */
+  const pickFromMokaSelect = async (
+    inp: HTMLInputElement,
+    candidates: string[]
+  ): Promise<boolean> => {
+    const host =
+      (inp.closest('[class*="sd-Select-container"]') as HTMLElement | null) ?? inp;
+    await openDropdownHost(host, inp);
+    for (const text of candidates) {
+      if (!text) continue;
+      typeInputSearchText(inp, text);
+      await sleep(450);
+      const opts = collectVisibleOptions(inp);
+      const pick =
+        opts.find((o) => optionText(o) === text) ??
+        opts.find((o) => {
+          const t = optionText(o);
+          return t.startsWith(text) || (text.length >= 2 && t.includes(text));
+        });
+      if (!pick || !pick.isConnected) continue;
+      await humanClick(pick);
+      await sleep(260);
+      const disp = host.querySelector("[class*='display-value']");
+      const shown = (disp?.textContent || "").replace(/\s+/g, "").trim();
+      if (shown && candidates.some((c) => shown === c || shown.startsWith(c))) {
+        return true;
+      }
+      // 未落值：重新打开弹层再试下一个候选
+      await openDropdownHost(host, inp);
+    }
+    return false;
+  };
+
+  const okY = await pickFromMokaSelect(yInp, [String(ym.y)]);
+  if (!okY) {
+    console.log(`[sa-dd] moka month-range year FAIL ${a.labelText}=${rawVal}`);
+    dismissDateOverlay();
+    return false;
+  }
+  const okM = mInp
+    ? await pickFromMokaSelect(mInp, [
+        String(ym.m),
+        String(ym.m).padStart(2, "0"),
+        `${ym.m}月`,
+      ])
+    : true;
+  if (!okM) {
+    console.log(`[sa-dd] moka month-range month FAIL ${a.labelText}=${rawVal}`);
+    dismissDateOverlay();
+    return false;
+  }
+  markFilled(ctrl);
+  if (mInp) markFilled(mInp);
+  dismissDateOverlay();
+  return true;
+}
+
 async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
   const val = (a.value ?? "").trim();
   if (!val) return false;
@@ -1946,7 +2074,19 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     ym = { y: parts.y, m: parts.m };
     parts = null;
   }
-  if (!ym && !parts) return applyOneAssignmentCore(a);
+  if (!ym && !parts) {
+    // Moka month-range 的「至今」端点：值不是日期，但需定位到壳勾选「至今」复选
+    const m0 = resolveAssignmentTarget(a);
+    const c0 = m0 ? resolveNativeFillElement(m0) : null;
+    const shell0 =
+      c0 instanceof HTMLInputElement
+        ? c0.closest("[class*='month-range-select']")
+        : null;
+    if (shell0 instanceof HTMLElement && c0 instanceof HTMLInputElement) {
+      return applyMokaMonthRangeHalf(a, shell0, c0, null, val);
+    }
+    return applyOneAssignmentCore(a);
+  }
 
   const matched = resolveAssignmentTarget(a);
   if (!matched) {
@@ -1991,6 +2131,18 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     } else {
       return false;
     }
+  }
+
+  // Moka month-range-select：年/月各是可过滤下拉（无日历面板），走专用写回
+  const mokaRange = ctrl.closest("[class*='month-range-select']");
+  if (mokaRange instanceof HTMLElement) {
+    return applyMokaMonthRangeHalf(
+      a,
+      mokaRange,
+      ctrl,
+      ym ?? (parts ? { y: parts.y, m: parts.m } : null),
+      val
+    );
   }
 
   // 字节 throne/ud 月份区间：键入不提交（失焦还原），必须走面板点选
@@ -2527,7 +2679,17 @@ function pickBestOption(
   target: string,
   samples?: string[] | null
 ): HTMLElement | null {
-  const needles = [target, ...(samples ?? [])].filter(Boolean);
+  /**
+   * 采样文案只有与目标值相关（≥55 分）时才能当别名针：远程联想字段（学校/城市）
+   * 的采样是探测关键词（「大学」）拉到的默认热榜，与真实目标无关 —— 不过滤的话
+   * 「采样自己匹配自己」恒得 100 分，会把热榜第一项误点提交（实测 Moka 学校字段
+   * 目标「江苏科技大学」误选了热榜里的「大学时代」）。 genuine 别名不受影响：
+   * 别名经 expandValueVariants 展开后与目标天然高分（本科/学士、CET6/英语六级）。
+   */
+  const relatedSamples = (samples ?? []).filter(
+    (s) => s && scoreOptionLabel(String(s), target) >= 55
+  );
+  const needles = [target, ...relatedSamples].filter(Boolean);
   let best: HTMLElement | null = null;
   let bestScore = 0;
   for (const o of options) {
@@ -2909,6 +3071,18 @@ function isCheckableMode(a: PluginFieldAssignmentDto): boolean {
  * 又关」、日期翻月一次跳两个月（此前下拉/日期全部选不中的共同根因）。
  */
 async function humanClick(el: HTMLElement): Promise<void> {
+  /**
+   * Moka sd-Select：选项行外层（sd-Select-common-item）的合成点击不触发选中
+   * （弹层不关、不落值），必须落到内层 sd-Menu-content-item —— 实测点外层无效、
+   * 点内层立即提交。仅对 Moka 弹层选项重定向，其他平台元素不受影响。
+   */
+  if (
+    typeof el.className === "string" &&
+    el.className.includes("sd-Select-common-item")
+  ) {
+    const inner = el.querySelector("[class*='sd-Menu-content-item']");
+    if (inner instanceof HTMLElement) el = inner;
+  }
   try {
     el.scrollIntoView({ block: "nearest", behavior: "instant" });
   } catch {
@@ -2945,7 +3119,7 @@ async function humanClick(el: HTMLElement): Promise<void> {
 }
 
 const DROPDOWN_POPUP_SEL =
-  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, .mtd-select-popup, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"], [class*="select-popup"]';
+  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, .mtd-select-popup, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"], [class*="select-popup"], [class*="sd-Dropdown-dropdown"]';
 
 function hasVisibleOptions(): boolean {
   return collectVisibleOptions().length > 0;
@@ -3728,6 +3902,54 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     }
   }
 
+  /**
+   * Moka 搜索下拉「自定义录入」兜底：目标值不在选项名录（如学校库缺「江苏科技大学」）
+   * 时，弹层给「没有找到学校？添加学校全称」入口 —— 点它切出二级输入框，键入全称
+   * 再点「添加」即提交。仅对 sd-Select 壳生效，两步都限定在弹层 custom-option 容器内。
+   */
+  const tryMokaCustomOption = async (): Promise<boolean> => {
+    const c0 = ctrl;
+    if (!c0?.closest('[class*="sd-Select-container"]')) return false;
+    const findPop = (): HTMLElement | null => {
+      const pops = Array.from(
+        document.querySelectorAll<HTMLElement>('[class*="sd-Dropdown-dropdown"]')
+      ).filter((p) => {
+        const r = p.getBoundingClientRect();
+        return r.height > 20 && r.width > 40;
+      });
+      return pops[pops.length - 1] ?? null;
+    };
+    dismissDateOverlay();
+    await openHost();
+    // 键入目标值触发「暂无选项 + 添加入口」
+    const tgt = resolveTypeTarget();
+    typeInputSearchText(tgt, val);
+    await sleep(600);
+    const entryBtn = findPop()?.querySelector('[class*="custom-option"] button');
+    if (!(entryBtn instanceof HTMLElement)) return false;
+    await humanClick(entryBtn);
+    await sleep(400);
+    const pop2 = findPop();
+    const optInp = pop2?.querySelector('[class*="custom-option"] input');
+    if (!(optInp instanceof HTMLInputElement)) return false;
+    typeInputSearchText(optInp, val);
+    await sleep(250);
+    const confirmBtn = pop2?.querySelector('[class*="custom-option"] button');
+    if (!(confirmBtn instanceof HTMLElement)) return false;
+    await humanClick(confirmBtn);
+    await sleep(400);
+    if (await verifyCommitted(val, 900)) {
+      markFilled(c0);
+      dismissDateOverlay();
+      console.log(`[sa-dd] moka custom-option committed ${a.labelText}=${val}`);
+      return true;
+    }
+    return false;
+  };
+
+  // Moka 自定义录入兜底（学校/公司等不在选项名录时）——优先于「其他」占位兜底
+  if (await tryMokaCustomOption()) return true;
+
   // 「其他」兜底：竞赛/证书/名称类枚举字段，目标值不在选项里属常见情况
   // （如「蓝桥杯省一等奖」不在竞赛名录）。全轮匹配失败且选项含「其他」时选它，
   // 让字段有合法值，描述类字段已承载具体内容。注意范围刻意收窄（不含「类型/
@@ -3778,6 +4000,13 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
   }
 
   // Final fallback: direct text input
+  // Moka sd-Select 壳禁直写：打进搜索框的文本不是已提交值（失焦即清/残留垃圾），
+  // 自定义录入兜底也没接住时清掉残留、干净失败，交人工处理
+  if (ctrl.closest('[class*="sd-Select-container"]')) {
+    typeInputSearchText(ctrl, "");
+    console.log(`[sa-dd] moka select fail-clean ${a.labelText}=${val}`);
+    return false;
+  }
   setInputValue(ctrl, val);
   // 伪下拉外壳（美团 mtd 等）：input.value 可能只是过滤文本，须按外壳落值校验；
   // 非下拉场景维持原 input 值校验。mtd 关弹层时若支持自由录入会把键入文本落值。

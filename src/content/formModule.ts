@@ -6,12 +6,13 @@ import { resolveCanonicalFieldTarget } from "./atsFieldKeys";
 export const MODULE_ROW_ANCHOR_LABELS: Record<string, RegExp[]> = {
   education: [/学校名称/, /学校$/],
   project: [/项目名称/, /项目名$/],
-  work: [/公司名称/, /公司$/],
-  internship: [/公司名称/, /实习单位/, /公司$/],
+  // /公司$/ 需排除「最近公司」（基础信息字段，不是条目锚点）：Moka 实测被误占 work.0
+  work: [/公司名称/, /(?<!近)公司$/],
+  internship: [/公司名称/, /实习单位/, /(?<!近)公司$/],
   language: [/语言类型/],
   certificate: [/证书名称/],
   campus: [/活动名称/, /社团名称/],
-  competition: [/竞赛名称/, /比赛名称/],
+  competition: [/竞赛名称/, /比赛名称/, /奖项名称/, /获奖名称/],
   skill: [/技能名称/],
 };
 
@@ -65,6 +66,16 @@ const ROW_LABEL_SELECTOR =
   "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [data-form-field-i18n-name], [class*='form-item-label'], [class*='FormItemLabel'], .label";
 
 export function rowCaption(el: HTMLElement): string {
+  // Moka：题面在字段容器 .apply-field-* 的 .title-* 节点，是权威题面源 ——
+  // 必须先于 placeholder 短路（Moka 的搜索下拉占位符是「请输入就读学校」这类
+  // 非通用文本，会被 placeholder 短路直接返回；sd-Select 的 <label> 壳文本
+  // 也是占位值）
+  const mokaField = el.closest("[class*='apply-field-']");
+  if (mokaField) {
+    const t = mokaField.querySelector("[class*='title-']");
+    const s = norm(t?.textContent || "");
+    if (s) return s;
+  }
   const ph = (el.getAttribute("placeholder") || "").trim();
   // 通用占位符（「请输入/请选择」）不含题面语义：穿透到行 label，
   // 否则锚点计数（项目名称/学校名称…）会被通用占位符遮蔽成 0
@@ -188,7 +199,7 @@ function refineToEntryBlock(
  */
 function moduleBlockRoot(el: Element, cache?: WeakMap<Element, number>): Element {
   const mod = el.closest(
-    ".resume-module, .resume-section, [class*='ResumeModule'], [class*='experience_edit'], [class*='model_edit']"
+    ".resume-module, .resume-section, [class*='ResumeModule'], [class*='experience_edit'], [class*='model_edit'], [class*='apply-block-']"
   );
   let base: Element;
   if (mod) {
@@ -269,6 +280,15 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
 
   anchorRows.sort((a, b) => a.top - b.top || a.left - b.left);
 
+  /**
+   * 实习歧义判定的取证范围：条目块文本 + 所属 Moka 模块容器文本。
+   * Moka 条目块（.apply-fields-）内只有字段题面，模块标题（实习经历/工作经历）
+   * 在外层 .apply-block- 头部，单看条目块永远判不出实习。
+   */
+  const blockScopeText = (block: Element): string =>
+    (block.textContent || "") +
+    (block.closest("[class*='apply-block-']")?.textContent || "");
+
   // 2. 锚点行按模块块序号写规范路径（education.0.schoolName / work.1.companyName）。
   // 序号按视觉顺序的信号计数：块容器可能是整个模块（多条目共用），不能按块去重。
   const indexBySignal = new Map<string, number>();
@@ -276,7 +296,7 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
   for (const row of anchorRows) {
     // 实习块的「公司名称」锚点会命中 work 信号：块文本含「实习」时不占 work 序号、
     // 不写 work.N.companyName（0.98 直查通道会把工作公司误填进实习行）
-    if (row.signal === "work" && /实习|intern/i.test(row.block.textContent || "")) {
+    if (row.signal === "work" && /实习|intern/i.test(blockScopeText(row.block))) {
       continue;
     }
     const idx = indexBySignal.get(row.signal) ?? 0;
@@ -303,7 +323,7 @@ export function assignModuleClientFieldKeys(fields: PluginPageFormFieldDto[]): v
     if (!(el instanceof HTMLElement)) continue;
     const block = moduleBlockRoot(el, blockCache);
     // fid 路径同样守实习歧义：实习块里的 company 锚点不得标 work.N.companyName
-    if (t.module === "work" && /实习|intern/i.test(block.textContent || "")) continue;
+    if (t.module === "work" && /实习|intern/i.test(blockScopeText(block))) continue;
     let idx: number | null = null;
     for (const row of anchorRows) {
       if (row.block !== block) continue;
