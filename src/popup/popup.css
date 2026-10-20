@@ -481,6 +481,87 @@ body:has(.options-page)::before {
   color: var(--muted);
 }
 
+/* —— 模块 2.5：记录投递（识别入库） —— */
+.btn-record {
+  width: 100%;
+  height: 40px;
+  border-radius: var(--radius-card);
+  border: 1px solid rgba(232, 163, 61, 0.35);
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition:
+    background var(--transition),
+    border-color var(--transition);
+}
+
+.btn-record:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+
+.btn-record:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.record-desc {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.record-result {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.record-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.record-line .ric {
+  flex: none;
+}
+
+.record-line.ok {
+  color: var(--success);
+}
+
+.record-line.dup {
+  color: var(--muted);
+}
+
+.record-line.warn {
+  color: var(--primary);
+}
+
+.record-line.tip {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.record-line .rmeta {
+  color: var(--muted);
+}
+
 /* —— 模块 3：数据条（一行，非卡片非 chip） —— */
 .data-strip {
   display: flex;

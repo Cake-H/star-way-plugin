@@ -20,6 +20,7 @@ import {
 import { fillPageFromResume } from "../shared/fill";
 import { getMappings, getResumeCache } from "../shared/storage";
 import { restoreFloatPanelIfNeeded, toggleFloatPanel } from "./floatPanel";
+import { captureJobPageSnapshot } from "./jobSnapshot";
 import type {
   PluginBlockedFieldDto,
   PluginFieldAssignmentDto,
@@ -28,6 +29,7 @@ import type {
 type ContentMsg =
   | { type: "RUN_FILL" }
   | { type: "TOGGLE_FLOAT_PANEL" }
+  | { type: "COLLECT_JOB_PAGE_SNAPSHOT" }
   | {
       type: "COLLECT_SNAPSHOT";
       /** 仅来自 GET autofill-context 的模块条数（采快照前按条数补行，不经本地简历） */
@@ -95,6 +97,20 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
           });
         }
       })();
+      return true;
+    }
+
+    if (msg?.type === "COLLECT_JOB_PAGE_SNAPSHOT") {
+      // 仅顶层 frame 响应：判重键 pageUrl 以用户所见地址为准
+      if (window.top !== window.self) return false;
+      try {
+        sendResponse({ ok: true, snapshot: captureJobPageSnapshot() });
+      } catch (e) {
+        sendResponse({
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
       return true;
     }
 

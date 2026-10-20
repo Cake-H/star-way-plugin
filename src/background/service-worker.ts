@@ -3,6 +3,7 @@ import {
   fetchMappings,
   fetchResumeDetail,
   fetchResumeList,
+  parseAndSaveJobApplication,
   postAutofillPlanTask,
   postAutofillFeedback,
 } from "../shared/api";
@@ -28,6 +29,7 @@ import type {
   PluginAutofillPlanResultVO,
   PluginFieldAssignmentDto,
   PluginFieldFeedbackItem,
+  PluginJobApplicationParseRequest,
   PluginPageFormFieldDto,
   PluginPageFormSnapshotDto,
   PluginSubAssignmentDto,
@@ -479,6 +481,7 @@ type Msg =
     }
   | { type: "AUTOFILL_RELEASE_TASK_CONTEXT"; taskId: string }
   | { type: "AUTOFILL_BADGE_IDLE" }
+  | { type: "JOB_APPLICATION_PARSE_AND_SAVE"; tabId: number }
   | {
       type: "AUTOFILL_APPLY_PARTIAL";
       taskId: string;
@@ -630,6 +633,78 @@ chrome.runtime.onMessage.addListener(
         if (msg.type === "AUTOFILL_BADGE_IDLE") {
           await setAutofillBadgeBusy(false);
           sendResponse({ ok: true });
+          return;
+        }
+
+        if (msg.type === "JOB_APPLICATION_PARSE_AND_SAVE") {
+          type SnapResp =
+            | { ok: true; snapshot: PluginJobApplicationParseRequest }
+            | { ok: false; error?: string }
+            | undefined;
+          const collect = async (): Promise<SnapResp> => {
+            try {
+              return (await sendMessageToFrame(msg.tabId, 0, {
+                type: "COLLECT_JOB_PAGE_SNAPSHOT",
+              })) as SnapResp;
+            } catch {
+              return undefined;
+            }
+          };
+
+          let r = await collect();
+          if (!r) {
+            // 页面早已打开导致 content 未注入：与点击扩展图标一致的注入重试
+            try {
+              await chrome.scripting.executeScript({
+                target: { tabId: msg.tabId, frameIds: [0] },
+                files: ["content.js"],
+              });
+            } catch {
+              sendResponse({
+                ok: false,
+                error: "当前页面不支持采集（受限页面），请在招聘/投递页面使用。",
+              });
+              return;
+            }
+            await new Promise((res) => setTimeout(res, 350));
+            r = await collect();
+          }
+          if (!r) {
+            sendResponse({
+              ok: false,
+              error: "无法与页面通信，请刷新页面后重试。",
+            });
+            return;
+          }
+          if (!r.ok || !r.snapshot?.pageUrl) {
+            sendResponse({
+              ok: false,
+              error:
+                (!r.ok && r.error) || "页面快照采集失败，请刷新页面后重试。",
+            });
+            return;
+          }
+
+          try {
+            const result = await parseAndSaveJobApplication({
+              pageUrl: r.snapshot.pageUrl,
+              pageTitle: r.snapshot.pageTitle || undefined,
+              textContent: r.snapshot.textContent || undefined,
+            });
+            sendResponse({ ok: true, result });
+          } catch (e) {
+            const code = e instanceof ApiBusinessError ? e.code : null;
+            if (code === 30007) {
+              // 未登录 / token 失效：清本地登录态，引导重新登录
+              await clearAuth();
+              await clearResumeSession();
+            }
+            sendResponse({
+              ok: false,
+              error: e instanceof Error ? e.message : String(e),
+              errorCode: code,
+            });
+          }
           return;
         }
 

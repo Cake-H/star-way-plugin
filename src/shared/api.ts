@@ -1,5 +1,5 @@
 import { API_PATHS } from "./config";
-import { handleFetchJson, readResponseDto } from "./response";
+import { ApiBusinessError, handleFetchJson, readResponseDto } from "./response";
 import type { ReadResponseDtoResult } from "./response";
 import type {
   PluginAutofillPlanRequest,
@@ -8,6 +8,8 @@ import type {
   PluginAutofillPlanTaskSubmitVO,
   PluginAutofillFeedbackRequest,
   PluginAutofillFeedbackStatVO,
+  PluginJobApplicationParseRequest,
+  PluginJobApplicationParseResultVO,
   ResumeDetailVO,
   ResumeListItemVO,
 } from "./pluginTypes";
@@ -164,6 +166,41 @@ export async function getAutofillPlanTask(
 export async function fetchMappings(): Promise<SiteMappingRule[]> {
   const res = await apiFetch(API_PATHS.mappingsList, { method: "GET" });
   return handleFetchJson<SiteMappingRule[]>(res);
+}
+
+/**
+ * 投递记录：识别当前页投递信息并入库（同步接口，大模型调用通常 2~10s）。
+ * - 超时 60s（对接说明 §7：timeout 不小于 30s）；
+ * - HTTP 401（未登录/token 失效）归一为 30007，走 SW 既有「清登录态」路径；
+ * - 计费异常等以业务错误（30100）抛出，msg 透传给用户。
+ */
+export async function parseAndSaveJobApplication(
+  body: PluginJobApplicationParseRequest
+): Promise<PluginJobApplicationParseResultVO> {
+  const timeoutMs = 60_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await apiFetch(API_PATHS.jobApplicationParseAndSave, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (res.status === 401) {
+      throw new ApiBusinessError("登录已失效，请重新登录", 30007);
+    }
+    return await handleFetchJson<PluginJobApplicationParseResultVO>(res);
+  } catch (e) {
+    if (isAbortError(e)) {
+      throw new Error(
+        `识别超时（${Math.round(timeoutMs / 1000)} 秒内无响应），请稍后重试。`
+      );
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function pushMappings(rules: SiteMappingRule[]): Promise<void> {

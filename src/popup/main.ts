@@ -7,7 +7,10 @@ import {
   smsLogin,
 } from "../shared/api";
 import { SITE_URL } from "../shared/config";
-import type { PluginAutofillPlanTaskSnapshotVO } from "../shared/pluginTypes";
+import type {
+  PluginAutofillPlanTaskSnapshotVO,
+  PluginJobApplicationParseResultVO,
+} from "../shared/pluginTypes";
 import { clearAuth, clearResumeSession, setAuth } from "../shared/storage";
 
 const CN_PHONE = /^1[3-9]\d{9}$/;
@@ -40,6 +43,23 @@ function mapAutofillPhase(phase: string): string {
     FAILED: "失败",
   };
   return m[phase] ?? phase;
+}
+
+/** 投递进度 code → 中文（对接说明 §5.6：插件端无选项接口，内置一份与 APP 端对齐的映射） */
+function mapJobProgress(progress: string): string {
+  const m: Record<string, string> = {
+    APPLIED: "已投递",
+    ASSESSMENT: "测评",
+    SCREENING: "简历筛选",
+    RESCREEN: "简历复筛",
+    WRITTEN_TEST: "笔试",
+    INTERVIEW_1: "一面",
+    INTERVIEW_2: "二面",
+    FINAL_INTERVIEW: "终面",
+    OFFER: "Offer",
+    TERMINATED: "流程终止",
+  };
+  return m[progress] ?? progress;
 }
 
 function formatAutofillSnapshotLine(snap: PluginAutofillPlanTaskSnapshotVO): string {
@@ -173,6 +193,15 @@ function render() {
           <p class="cta-note hidden" id="cta-note"></p>
         </section>
 
+        <section class="card hidden" id="mod-record">
+          <button type="button" class="btn-record" id="btn-record">
+            <span class="cta-spinner hidden" id="record-spinner" aria-hidden="true"></span>
+            <span id="record-label">记录本页投递</span>
+          </button>
+          <p class="record-desc">识别当前页面的公司与岗位，自动存入投递记录（App 内可查看）</p>
+          <div class="record-result hidden" id="record-result" role="status"></div>
+        </section>
+
         <p class="msg" id="msg" hidden></p>
 
         <div class="data-strip hidden" id="data-strip">
@@ -219,6 +248,11 @@ function render() {
   const dataStrip = app.querySelector("#data-strip")!;
   const dsLabel = app.querySelector<HTMLSpanElement>("#ds-label")!;
   const dsValue = app.querySelector<HTMLSpanElement>("#ds-value")!;
+  const modRecord = app.querySelector("#mod-record")!;
+  const btnRecord = app.querySelector<HTMLButtonElement>("#btn-record")!;
+  const recordSpinner = app.querySelector("#record-spinner")!;
+  const recordLabel = app.querySelector<HTMLSpanElement>("#record-label")!;
+  const recordResult = app.querySelector<HTMLDivElement>("#record-result")!;
 
   /* —— CTA 状态机：need-sync / ready / running / done —— */
   type CtaState = "need-sync" | "ready" | "running" | "done";
@@ -448,9 +482,12 @@ function render() {
       tbAccount.classList.toggle("hidden", !s.loggedIn);
       modResume.classList.toggle("hidden", !s.loggedIn);
       modCta.classList.toggle("hidden", !s.loggedIn);
+      modRecord.classList.toggle("hidden", !s.loggedIn);
 
       if (!s.loggedIn) {
         dataStrip.classList.add("hidden");
+        recordResult.classList.add("hidden");
+        recordResult.innerHTML = "";
         return;
       }
 
@@ -999,6 +1036,96 @@ function render() {
         );
     } catch (e) {
       showMsg(e instanceof Error ? e.message : String(e), "err");
+    }
+  });
+
+  /* —— 记录本页投递（识别入库，对接说明 §5） —— */
+  let recordRunning = false;
+
+  /** §5.3 三种场景逐条渲染：识别成功 / 判重命中 / 降级存档 */
+  const renderRecordResult = (result: PluginJobApplicationParseResultVO) => {
+    const lines: string[] = [];
+    if (!result.parsed) {
+      lines.push(
+        `<div class="record-line warn"><span class="ric">⚠️</span><span>未能识别页面内容，已为你保存网址，可在 App 中补充公司和岗位</span></div>`
+      );
+    }
+    for (const rec of result.records ?? []) {
+      const name =
+        [rec.companyName, rec.position]
+          .filter((s) => s && s.trim())
+          .map((s) => escapeHtml(s.trim()))
+          .join(" · ") || escapeHtml(rec.applyUrl || "未命名记录");
+      const meta = [rec.applyDate, mapJobProgress(rec.progress || "")]
+        .filter(Boolean)
+        .join(" · ");
+      const metaHtml = meta
+        ? `<span class="rmeta">（${escapeHtml(meta)}）</span>`
+        : "";
+      lines.push(
+        rec.duplicated
+          ? `<div class="record-line dup"><span class="ric">⏭</span><span>之前已记录：${name}${metaHtml}</span></div>`
+          : `<div class="record-line ok"><span class="ric">✅</span><span>已记录：${name}${metaHtml}</span></div>`
+      );
+    }
+    if (!lines.length) {
+      lines.push(
+        `<div class="record-line warn"><span class="ric">⚠️</span><span>本页未识别到投递信息</span></div>`
+      );
+    }
+    lines.push(
+      `<div class="record-line tip"><span>可在 App「投递记录」中查看与维护进度</span></div>`
+    );
+    recordResult.innerHTML = lines.join("");
+    recordResult.classList.remove("hidden");
+  };
+
+  btnRecord.addEventListener("click", async () => {
+    if (recordRunning) return; // 防连点（服务端幂等，此处仅挡重复点击）
+    showMsg("");
+    recordRunning = true;
+    btnRecord.disabled = true;
+    recordSpinner.classList.remove("hidden");
+    recordLabel.textContent = "正在识别页面投递信息…";
+    recordResult.classList.add("hidden");
+    recordResult.innerHTML = "";
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab?.id) {
+        showMsg("无法获取当前标签页", "err");
+        return;
+      }
+      const r = await sendBg<{
+        ok: boolean;
+        result?: PluginJobApplicationParseResultVO;
+        error?: string;
+        errorCode?: number | null;
+      }>({ type: "JOB_APPLICATION_PARSE_AND_SAVE", tabId: tab.id });
+      if (!r.ok || !r.result) {
+        const code = r.errorCode ?? null;
+        if (code === 30007) {
+          // 未登录 / token 失效：SW 已清本地登录态，刷新面板引导重新登录
+          showMsg("登录已失效，请重新登录", "err");
+          await refreshState();
+        } else if (code === 30100) {
+          // 额度不足等计费/业务异常：透传服务端文案
+          showMsg(r.error || "记录失败，请稍后再试", "err");
+        } else {
+          showMsg(r.error ? `记录失败：${r.error}` : "记录失败，请重试", "err");
+        }
+        return;
+      }
+      renderRecordResult(r.result);
+    } catch (e) {
+      showMsg(e instanceof Error ? e.message : String(e), "err");
+    } finally {
+      recordRunning = false;
+      btnRecord.disabled = false;
+      recordSpinner.classList.add("hidden");
+      recordLabel.textContent = "记录本页投递";
     }
   });
 

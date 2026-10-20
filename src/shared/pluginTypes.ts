@@ -288,3 +288,39 @@ export type PluginAutofillFeedbackStatVO = {
   byClientFieldKey: PluginAutofillFeedbackFieldCountVO[];
   bySiteHost: PluginAutofillFeedbackFieldCountVO[];
 };
+
+/* ================================================================
+   投递记录识别入库（POST /job-application/parse-and-save）
+   ================================================================ */
+
+/** 请求体：pageUrl 为判重键（用户+网址+公司+岗位），须原样上送 */
+export type PluginJobApplicationParseRequest = {
+  pageUrl: string;
+  pageTitle?: string;
+  /** 页面正文快照（去 script/style/nav/footer 后的 innerText，扩展侧先截断 ~10000 字） */
+  textContent?: string;
+};
+
+/** 单条处理结果：duplicated=true 表示判重命中已有记录（本次未新建，applicationId 为已有记录 id） */
+export type PluginJobApplicationParseItemVO = {
+  /** 记录 id（雪花 ID 可能序列化为字符串，按 string|number 处理） */
+  applicationId: number | string;
+  companyName: string;
+  position: string;
+  /** YYYY-MM-DD；页面无明确投递日期时默认当天 */
+  applyDate: string;
+  /** 进度 code：APPLIED/ASSESSMENT/SCREENING/RESCREEN/WRITTEN_TEST/INTERVIEW_1/INTERVIEW_2/FINAL_INTERVIEW/OFFER/TERMINATED */
+  progress: string;
+  /** 即请求的 pageUrl */
+  applyUrl: string;
+  duplicated: boolean;
+};
+
+/**
+ * 识别结果。parsed=false = 大模型未产出结构化结果，已降级为仅存档网址+标题
+ * （记录照样入库，公司/岗位为空串，属成功结果，勿按失败重试）。
+ */
+export type PluginJobApplicationParseResultVO = {
+  parsed: boolean;
+  records: PluginJobApplicationParseItemVO[];
+};

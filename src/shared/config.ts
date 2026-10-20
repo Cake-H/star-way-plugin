@@ -42,4 +42,6 @@ export const API_PATHS = {
   mappingsList: `${PLUGIN_API_BASE}/mappings`,
   mappingsSave: `${PLUGIN_API_BASE}/mappings/save`,
   aiOptimize: `${PLUGIN_API_BASE}/ai/optimize`,
+  /** 投递记录：识别当前页投递信息并入库（同步返回，大模型调用 2~10s） */
+  jobApplicationParseAndSave: `${PLUGIN_API_BASE}/job-application/parse-and-save`,
 } as const;
