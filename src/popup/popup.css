@@ -66,6 +66,21 @@ body {
   overflow-x: hidden;
 }
 
+html.in-float-panel {
+  /* 滚动条出现或消失时，文字的可用宽度保持一致。 */
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+html.in-float-panel body {
+  min-width: 0;
+}
+
+html.in-float-panel #app {
+  display: flow-root;
+}
+
 /* 星野背景仅保留给扩展选项页；悬浮面板为纯色哑光底 */
 body:has(.options-page) {
   max-width: none;
@@ -230,22 +245,17 @@ body:has(.options-page)::before {
 }
 
 /* —— 模块 1：简历选择卡 —— */
-.resume-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .resume-label {
-  flex: none;
+  display: block;
+  margin-bottom: 5px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-secondary);
 }
 
 .select {
-  flex: 1;
+  width: 100%;
   min-width: 0;
-  height: 32px;
+  height: 38px;
   padding: 0 10px;
   border-radius: var(--radius-card);
   border: 1px solid var(--border-strong);
@@ -283,7 +293,7 @@ body:has(.options-page)::before {
 }
 
 .sync-status.ok {
-  color: var(--muted);
+  color: var(--text-secondary);
 }
 
 .dot {
@@ -308,22 +318,21 @@ body:has(.options-page)::before {
   }
 }
 
-/* 内联计数：琥珀加粗即可（Orbitron 只留给命中率大数字，小字号下部分环境缺字形） */
 .num {
-  font-weight: 700;
-  color: var(--primary);
+  font-weight: 600;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   padding: 0 2px;
 }
 
 .btn-ghost-sm {
   flex: none;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: var(--radius-card);
-  border: 1px solid rgba(232, 163, 61, 0.35);
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
   background: transparent;
-  color: var(--primary);
+  color: var(--text-secondary);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -407,6 +416,16 @@ body:has(.options-page)::before {
   color: #08130d;
 }
 
+.panel-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.cta-spinner:not(.hidden) + .panel-icon {
+  display: none;
+}
+
 .cta-spinner {
   flex: none;
   width: 14px;
@@ -434,9 +453,18 @@ body:has(.options-page)::before {
 .cta-desc {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  margin: 0;
+  font-size: 12px;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-secondary);
+}
+
+#btn-fill {
+  color: var(--text-secondary);
+}
+
+#btn-fill:hover {
+  color: var(--primary-hover);
 }
 
 .text-link {
@@ -458,15 +486,13 @@ body:has(.options-page)::before {
 
 .cta-note {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
   font-size: 12px;
   line-height: 1.5;
-}
-
-.cta-note .text-link {
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .cta-note.err {
@@ -481,14 +507,198 @@ body:has(.options-page)::before {
   color: var(--muted);
 }
 
+/* Fill review: one field per row, with a distinct navigation action. */
+.cta-note.fill-review {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+}
+
+.fill-review-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+}
+
+.fill-review-header h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.fill-review-header p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.fill-review-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.fill-review-mark.is-success {
+  background: #193328;
+  color: #89d7ae;
+}
+
+.fill-review-header:has(.is-success) strong {
+  color: #89d7ae;
+}
+
+.fill-review-fields {
+  border-top: 1px solid var(--border);
+}
+
+.fill-review-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  color: var(--primary-hover);
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.fill-review-toggle:hover {
+  background: var(--primary-soft);
+}
+
+.fill-review-toggle > span:first-child::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  vertical-align: 2px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.fill-review-toggle::-webkit-details-marker { display: none; }
+
+.fill-review-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.fill-review-toggle-label::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.fill-review-fields[open] .fill-review-toggle-label::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.fill-review-list {
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+}
+
+.fill-review-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.fill-review-row strong,
+.fill-review-row span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.fill-review-row strong { font-weight: 600; }
+.fill-review-row span { margin-top: 2px; color: var(--text-secondary); }
+
+.fill-review-locate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid rgba(232, 163, 61, 0.4);
+  border-radius: 6px;
+  font: 600 12px/1.4 var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fill-review-locate:hover {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.fill-review-locate:focus-visible,
+.fill-review-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.fill-review-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.fill-review-notes {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.fill-review-notes p { margin: 0; }
+.fill-review-notes p + p { margin-top: 4px; }
+
+.fill-review-footer .fill-retry {
+  margin-left: auto;
+}
+
+.fill-retry {
+  white-space: nowrap;
+}
+
 /* —— 模块 2.5：记录投递（识别入库） —— */
 .btn-record {
   width: 100%;
-  height: 40px;
+  height: 38px;
   border-radius: var(--radius-card);
-  border: 1px solid rgba(232, 163, 61, 0.35);
+  border: 1px solid var(--border-strong);
   background: transparent;
-  color: var(--primary);
+  color: var(--text);
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -513,10 +723,10 @@ body:has(.options-page)::before {
 }
 
 .record-desc {
-  margin: 8px 0 0;
-  font-size: 11px;
+  margin: 6px 0 0;
+  font-size: 12px;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-secondary);
 }
 
 .record-result {
@@ -576,14 +786,16 @@ body:has(.options-page)::before {
 }
 
 .ds-value {
-  font-family: var(--font-num);
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
 
 /* —— 模块 4：底部工具行 + 扩展选项抽屉 —— */
 .toolrow {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -653,12 +865,17 @@ body:has(.options-page)::before {
   display: block;
   margin-bottom: 6px;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-secondary);
+}
+
+.field-label-code {
+  margin-top: 12px;
 }
 
 .input {
   width: 100%;
-  height: 34px;
+  min-width: 0;
+  height: 40px;
   padding: 0 10px;
   border-radius: var(--radius-card);
   border: 1px solid var(--border-strong);
@@ -670,7 +887,7 @@ body:has(.options-page)::before {
 }
 
 .input::placeholder {
-  color: var(--placeholder);
+  color: var(--muted);
 }
 
 .input:focus {
@@ -680,13 +897,12 @@ body:has(.options-page)::before {
 
 .row-send {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  margin-top: 8px;
 }
 
 .btn-send {
-  height: 34px;
+  height: 40px;
   padding: 0 12px;
   border-radius: var(--radius-card);
   border: 1px solid rgba(232, 163, 61, 0.35);
@@ -710,8 +926,8 @@ body:has(.options-page)::before {
 
 .btn-primary-block {
   width: 100%;
-  height: 40px;
-  margin-top: 10px;
+  height: 44px;
+  margin-top: 14px;
   border: 0;
   border-radius: var(--radius-card);
   background: var(--primary);

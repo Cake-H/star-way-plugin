@@ -1,21 +1,8 @@
 import { refreshAutofillHighlightShadowStyles } from "./fillHighlights";
 import { countModuleRowsInScope } from "./formModule";
-import { countNativeFormControlsApprox } from "./formScan";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-/** 点击「添加」后轮询等待新行渲染（DOM 控件数增长），末次点击同样要等，否则赶不上采集 */
-async function waitForControlGrowth(before: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await sleep(160);
-    if (countNativeFormControlsApprox() > before) {
-      await sleep(120);
-      return;
-    }
-  }
 }
 
 /** 可重复行模块：标题文案用于定位「添加」；signal 与 autofill-context 归一化后的条数 key 一致 */
@@ -30,6 +17,7 @@ const SECTION_TITLE_GROUPS: { signal: string; needles: string[] }[] = [
       "工作经历",
       "工作经验",
       "工作履历",
+      "工作与实习",
       "全职经历",
       "工作/实习",
       "工作/实习经历",
@@ -206,21 +194,6 @@ function queryDeepAll(selector: string): HTMLElement[] {
     }
   });
   return out;
-}
-
-/** 沿 composed 树向上取文案，判断「添加」是否属于某模块标题附近 */
-function composedContextText(start: HTMLElement, maxHops: number): string {
-  const parts: string[] = [];
-  let n: Node | null = start;
-  for (let i = 0; i < maxHops && n; i++) {
-    if (n instanceof HTMLElement) {
-      parts.push((n.textContent || "").replace(/\s+/g, " ").trim().slice(0, 220));
-    }
-    const p: ParentNode | null = n.parentNode;
-    if (p instanceof ShadowRoot) n = p.host;
-    else n = p as Node | null;
-  }
-  return parts.join("｜");
 }
 
 const MAX_EXPAND_ROWS_PER_SIGNAL = 8;
@@ -473,13 +446,16 @@ function isNodeUnderScope(scope: Element, n: HTMLElement): boolean {
   return false;
 }
 
-function findAddLikeInSubtreeDeep(scope: Element): HTMLElement | null {
+function findAddLikeInSubtreeDeep(scope: Element, grp: (typeof SECTION_TITLE_GROUPS)[number], requireNamed: boolean): HTMLElement | null {
   const roots: (Element | ShadowRoot)[] = [scope];
   const stack: Element[] = [scope];
   while (stack.length) {
     const el = stack.pop()!;
-    if (el.shadowRoot) roots.push(el.shadowRoot);
-    el.querySelectorAll("*").forEach((ch) => {
+    if (el.shadowRoot) {
+      roots.push(el.shadowRoot);
+      stack.push(...Array.from(el.shadowRoot.children));
+    }
+    Array.from(el.children).forEach((ch) => {
       if (ch instanceof HTMLElement) stack.push(ch);
     });
   }
@@ -492,6 +468,11 @@ function findAddLikeInSubtreeDeep(scope: Element): HTMLElement | null {
         if (!isNodeUnderScope(scope, n)) continue;
         const label = elementActionLabel(n);
         if (!textLooksLikeAddControl(label)) continue;
+        const namesGroup = grp.needles.some((needle) => label.toLowerCase().includes(needle.toLowerCase()));
+        const namesAnotherGroup = SECTION_TITLE_GROUPS.some((other) =>
+          other !== grp && other.needles.some((needle) => label.toLowerCase().includes(needle.toLowerCase()))
+        );
+        if (!namesGroup && (requireNamed || namesAnotherGroup)) continue;
         if (isLikelyNavOrChrome(n)) continue;
         if (!isClickableVisible(n)) continue;
         return normalizeAddClickTarget(n);
@@ -503,37 +484,25 @@ function findAddLikeInSubtreeDeep(scope: Element): HTMLElement | null {
   return null;
 }
 
-function findAddButtonNearSectionTitleDeep(needle: string): HTMLElement | null {
-  const scope = findSectionScopeForTitleDeep(needle);
-  if (!scope) return null;
-  let cur: Element | null = scope;
-  for (let d = 0; d < 10 && cur; d++) {
-    const hit = findAddLikeInSubtreeDeep(cur);
-    if (hit) return hit;
-    cur = cur.parentElement;
+// Explicitly named buttons may sit beside the module. Generic buttons must stay within it.
+function findModuleAddButton(scope: Element, grp: (typeof SECTION_TITLE_GROUPS)[number]) {
+  let current: Element | null = scope;
+  for (let depth = 0; current && depth < 4; depth++, current = current.parentElement) {
+    const button = findAddLikeInSubtreeDeep(current, grp, depth > 0);
+    if (button) return { button, scope: current };
+    if (current.matches("form, main, body")) break;
   }
   return null;
 }
 
-function collectAddLikeByContextDeep(needle: string): HTMLElement[] {
-  const out: HTMLElement[] = [];
-  const seen = new Set<HTMLElement>();
-  forEachOpenShadowRoot(document, (r) => {
-    r.querySelectorAll(ADD_CANDIDATE_SELECTOR).forEach((n) => {
-      if (!(n instanceof HTMLElement)) return;
-      const label = elementActionLabel(n);
-      if (!textLooksLikeAddControl(label)) return;
-      if (isLikelyNavOrChrome(n)) return;
-      if (!isClickableVisible(n)) return;
-      const ctx = composedContextText(n, 22);
-      if (!ctx.includes(needle)) return;
-      const t = normalizeAddClickTarget(n);
-      if (seen.has(t)) return;
-      seen.add(t);
-      out.push(t);
-    });
-  });
-  return out;
+async function waitForModuleRows(scope: Element, signal: string, before: number): Promise<number> {
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline && scope.isConnected) {
+    await sleep(100);
+    const current = estimateExistingModuleRows(scope, signal);
+    if (current > before) return current;
+  }
+  return before;
 }
 
 function safeClick(el: HTMLElement): void {
@@ -595,85 +564,31 @@ export async function expandResumeSectionsBeforeSnapshot(
     return;
   }
 
-  /** 同一 DOM「添加」可连点多次，上限为该模块仍需补的行数；toggle 类（展开/更多）最多一次 */
-  const clicksPerAddTarget = new Map<HTMLElement, number>();
-
-  const tryClickRow = (el: HTMLElement | null, maxForThisSignal: number): boolean => {
-    if (!el) return false;
-    const t = normalizeAddClickTarget(el);
-    const text = (t.textContent || t.getAttribute("aria-label") || "")
-      .replace(/\s+/g, " ")
-      .trim();
-    // 「展开/显示更多」是 toggle：重复点击会重新收起已有行
-    const cap = /展开|显示更多|查看更多/.test(text) ? 1 : maxForThisSignal;
-    const prev = clicksPerAddTarget.get(t) ?? 0;
-    if (prev >= cap) return false;
-    clicksPerAddTarget.set(t, prev + 1);
-    safeClick(t);
-    return true;
-  };
-
+  const usedButtons = new Map<HTMLElement, string>();
   for (const grp of SECTION_TITLE_GROUPS) {
-    const wantRaw = counts.get(grp.signal) ?? 0;
-    if (wantRaw <= 0) continue;
-    const want = Math.min(wantRaw, MAX_EXPAND_ROWS_PER_SIGNAL);
+    const want = Math.min(Math.floor(counts.get(grp.signal) ?? 0), MAX_EXPAND_ROWS_PER_SIGNAL);
+    if (want <= 0 || spent >= totalBudget) continue;
     let scope = findScopeForSectionGroup(grp);
+    if (!scope) continue;
+    if (estimateExistingModuleRows(scope, grp.signal) >= want) continue;
+    let target = findModuleAddButton(scope, grp);
+    if (!target) continue;
+    scope = target.scope;
     let existing = estimateExistingModuleRows(scope, grp.signal);
-    // 标题与条目列表是兄弟结构时（美团 .model_title 在外、条目在 .model_edit 内），
-    // closest 命中的容器不含控件，existing 会估成 0 → 向上放宽到能数出条目的祖先
-    if (existing === 0 && scope) {
-      let cur = scope.parentElement;
-      for (let d = 0; d < 4 && cur; d++) {
-        const est = estimateExistingModuleRows(cur, grp.signal);
-        if (est > 0) {
-          scope = cur;
-          existing = est;
-          break;
-        }
-        cur = cur.parentElement;
-      }
-    }
-    // 已有条数 ≥ 后端条数：一条都不加（页面默认自带一条的常见形态在此被识别）
-    let need = Math.max(0, want - existing);
-    need = Math.min(need, totalBudget - spent);
-    console.log(
-      "[sa-expand] grp",
-      grp.signal,
-      "want",
-      want,
-      "existing",
-      existing,
-      "need",
-      need,
-      "scope",
-      scope ? String((scope as HTMLElement).className || scope.tagName).slice(0, 60) : "null"
-    );
-    if (need <= 0) continue;
-
-    let done = 0;
-    while (done < need && spent < totalBudget) {
-      let btn: HTMLElement | null = null;
-      for (const needle of grp.needles) {
-        btn =
-          findAddButtonNearSectionTitleDeep(needle) ??
-          collectAddLikeByContextDeep(needle)[0] ??
-          null;
-        if (btn) break;
-      }
-      const beforeControls = countNativeFormControlsApprox();
-      if (!tryClickRow(btn, need)) break;
-      console.log(
-        "[sa-expand] click",
-        grp.signal,
-        "btn=",
-        (btn.textContent || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 20)
-      );
-      done++;
+    while (target && existing < want && spent < totalBudget) {
+      const owner = usedButtons.get(target.button);
+      if (owner && owner !== grp.signal) break;
+      usedButtons.set(target.button, grp.signal);
+      safeClick(target.button);
       spent++;
-      // 等新行渲染完成（含最后一次点击），避免快照漏采刚展开的行
-      await waitForControlGrowth(beforeControls, done < need ? 600 : 1200);
-      // 点击后复核实际条数：达到目标即停，防止初始估算偏低导致冗余空白块
-      if (scope && estimateExistingModuleRows(scope, grp.signal) >= want) break;
+      const next = await waitForModuleRows(scope, grp.signal, existing);
+      // A click that did not add a measurable row must not be repeated.
+      if (next <= existing) break;
+      existing = next;
+      const toggle = /展开|显示更多|查看更多/.test(elementActionLabel(target.button));
+      if (existing >= want || toggle) break;
+      target = findModuleAddButton(scope, grp);
+      if (target && target.scope !== scope) break;
     }
   }
 

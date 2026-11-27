@@ -10,6 +10,7 @@
 
 const HOST_ID = "__sa_floatpanel_host";
 const PANEL_W = 380;
+const PANEL_BORDER = 1;
 const VIEWPORT_MARGIN = 16;
 const HINT_SEEN_KEY = "saPanelHintSeen";
 
@@ -38,12 +39,15 @@ function buildPanel(): { host: HTMLElement; iframe: HTMLIFrameElement } {
     <style>
       :host { all: initial; }
       .sa-panel {
-        position: fixed; top: 72px; right: 16px;
-        width: ${PANEL_W}px; height: 320px;
-        max-height: calc(100vh - ${VIEWPORT_MARGIN * 2}px);
+        --sa-panel-top: min(72px, max(0px, calc(100vh - 48px)));
+        box-sizing: border-box;
+        position: fixed; top: var(--sa-panel-top); right: ${VIEWPORT_MARGIN}px;
+        width: min(${PANEL_W + PANEL_BORDER * 2}px, calc(100vw - ${VIEWPORT_MARGIN * 2}px));
+        height: ${320 + PANEL_BORDER * 2}px;
+        max-height: max(0px, calc(100vh - var(--sa-panel-top) - ${VIEWPORT_MARGIN}px));
         display: flex; flex-direction: column;
         background: #0A0A0D; color: #E8E6E0;
-        border: 1px solid rgba(232, 230, 224, .12);
+        border: ${PANEL_BORDER}px solid rgba(232, 230, 224, .12);
         border-radius: 12px;
         box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
         z-index: 2147483647; overflow: hidden;
@@ -110,7 +114,7 @@ export function openFloatPanel(): void {
       Math.max(0, left),
       window.innerWidth - Math.min(panel.offsetWidth, 160)
     ),
-    top: Math.min(Math.max(0, top), window.innerHeight - 48),
+    top: Math.min(Math.max(0, top), Math.max(0, window.innerHeight - 48)),
   });
 
   const onMessage = (e: MessageEvent) => {
@@ -122,21 +126,21 @@ export function openFloatPanel(): void {
         closeFloatPanel();
         break;
       case "resize": {
-        if (typeof d.h !== "number" || d.h <= 0) break;
-        const max = window.innerHeight - VIEWPORT_MARGIN * 2;
-        panel.style.height = `${Math.min(Math.ceil(d.h), max)}px`;
+        if (typeof d.h !== "number" || !Number.isFinite(d.h) || d.h <= 0) break;
+        const height = `${Math.ceil(d.h) + PANEL_BORDER * 2}px`;
+        if (panel.style.height !== height) panel.style.height = height;
         break;
       }
       case "drag-start": {
         if (typeof d.x !== "number" || typeof d.y !== "number") break;
         const r = panel.getBoundingClientRect();
         panel.style.left = `${r.left}px`;
-        panel.style.top = `${r.top}px`;
+        panel.style.setProperty("--sa-panel-top", `${r.top}px`);
         panel.style.right = "auto";
         // iframe 铺满面板，抓取点偏移即 iframe 内坐标；拖动期间禁掉 iframe 命中，
         // 让 pointermove 全部落到页面侧，用页面坐标直接定位（无坐标系反馈 → 不抖）
-        const grabX = d.x;
-        const grabY = d.y;
+        const grabX = d.x + PANEL_BORDER;
+        const grabY = d.y + PANEL_BORDER;
         iframe.style.pointerEvents = "none";
         const onDragMove = (ev: PointerEvent) => {
           const { left, top } = clampIntoViewport(
@@ -144,7 +148,7 @@ export function openFloatPanel(): void {
             ev.clientY - grabY
           );
           panel.style.left = `${left}px`;
-          panel.style.top = `${top}px`;
+          panel.style.setProperty("--sa-panel-top", `${top}px`);
         };
         const onDragEnd = () => {
           iframe.style.pointerEvents = "";

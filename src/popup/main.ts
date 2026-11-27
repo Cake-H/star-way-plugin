@@ -9,6 +9,8 @@ import {
 import { SITE_URL } from "../shared/config";
 import type {
   PluginAutofillPlanTaskSnapshotVO,
+  PluginBlockedFieldDto,
+  PluginFieldAssignmentDto,
   PluginJobApplicationParseResultVO,
 } from "../shared/pluginTypes";
 import { clearAuth, clearResumeSession, setAuth } from "../shared/storage";
@@ -26,7 +28,22 @@ const AUTOFILL_WATCHDOG_NOTICE_MS = 120_000;
 /** 填入完成态停留时长，随后恢复可用态 */
 const CTA_DONE_MS = 2000;
 
-const CTA_DESC_DEFAULT = "采集当前页表单，云端生成填值方案逐格写入";
+function needsBirthDateReview(assignment: PluginFieldAssignmentDto): boolean {
+  const name = `${assignment.labelText ?? ""} ${assignment.i18nLabel ?? ""} ${assignment.clientFieldKey ?? ""}`;
+  if (!/出生|生日|birth/i.test(name)) return false;
+  const match = (assignment.value ?? "").trim().match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+  if (!match) return false;
+  const [, y, m, d] = match;
+  const year = Number(y), month = Number(m), day = Number(d);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return true;
+  const now = new Date();
+  const birthdayPending = now.getMonth() < month - 1 || (now.getMonth() === month - 1 && now.getDate() < day);
+  const age = now.getFullYear() - year - Number(birthdayPending);
+  return age < 16 || age > 75;
+}
+
+const CTA_DESC_DEFAULT = "采集当前页表单并逐格写入";
 
 function mapAutofillPhase(phase: string): string {
   const m: Record<string, string> = {
@@ -87,11 +104,29 @@ function autofillPollErrorText(msg: string, code?: number | null): string {
   return msg || "轮询失败";
 }
 
+function fillResultNotes(hint: string): string[] {
+  return hint.split(/(?<=[。！？；])\s*|\n+/).map((part) => part.trim()).filter((part) => {
+    const sentence = part.replace(/[。；]+$/, "");
+    // 兼容后端现有的成功说明，其他提示继续透传，避免隐藏用户需要处理的信息。
+    return Boolean(sentence) &&
+      sentence !== "页面可自动填写" &&
+      !/^工作经历共\s*\d+\s*段[，,]\s*页面已存在\s*\d+\s*个工作块[，,]\s*可直接填写$/.test(sentence) &&
+      !/^教育[、，,]\s*项目各\s*\d+\s*段已存在对应块$/.test(sentence);
+  }).map((part) => (
+    /^所在城市下拉当前仅有「请先选择省份」选项[，,]\s*需先选择省份后再试该字段[。；]?$/.test(part)
+      ? "请先选择省份，再重新填表。"
+      : part
+  ));
+}
+
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
 const ICONS = {
   star: `<img src="/logo.png" alt="" style="width:100%;height:100%;object-fit:contain;display:block" />`,
   chev: `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
+  sparkles: `<svg class="panel-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4l1.8 5.2L17 11l-5.2 1.8L10 18l-1.8-5.2L3 11l5.2-1.8L10 4zm9 0v4m-2-2h4m-2 10v4m-2-2h4"/></svg>`,
+  bookmark: `<svg class="panel-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v15l-6-4-6 4V5zm6 2v5m-2.5-2.5h5"/></svg>`,
+  locate: `<svg class="panel-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="6"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>`,
 } as const;
 
 function elFragment(html: string): DocumentFragment {
@@ -125,6 +160,7 @@ async function sendBg<T>(msg: object): Promise<T> {
 
 /** 面板运行在页面 iframe（悬浮窗）内：拖拽/关闭/尺寸都转发给 content script 外壳 */
 const inFloatPanel = window.parent !== window;
+if (inFloatPanel) document.documentElement.classList.add("in-float-panel");
 function postToPanel(msg: object): void {
   if (!inFloatPanel) return;
   try {
@@ -156,18 +192,17 @@ function render() {
         <section class="card hidden" id="panel-guest">
           <label class="field-label" for="phone">手机号</label>
           <input class="input" type="tel" id="phone" inputmode="numeric" maxlength="11" autocomplete="tel" placeholder="11 位中国大陆手机号" />
+          <label class="field-label field-label-code" for="code">验证码</label>
           <div class="row-send">
-            <input class="input" type="text" id="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="短信验证码" aria-label="短信验证码" />
+            <input class="input" type="text" id="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="请输入短信验证码" />
             <button type="button" class="btn-send" id="btn-send-code">获取验证码</button>
           </div>
           <button type="button" class="btn-primary-block" id="btn-login">验证并登录</button>
         </section>
 
         <section class="card hidden" id="mod-resume">
-          <div class="resume-row">
-            <label class="resume-label" for="resume-pick">填充简历</label>
-            <select id="resume-pick" class="select"></select>
-          </div>
+          <label class="resume-label" for="resume-pick">填充简历</label>
+          <select id="resume-pick" class="select"></select>
           <div class="sync-row">
             <span class="sync-status warn" id="sync-status">
               <span class="dot dot-amber"></span><span id="sync-status-text">简历未同步，需先同步才能智能填入</span>
@@ -183,22 +218,22 @@ function render() {
         <section class="hidden" id="mod-cta">
           <button type="button" class="cta" id="btn-smart-fill" disabled>
             <span class="cta-spinner hidden" id="cta-spinner" aria-hidden="true"></span>
-            <span id="cta-label">请先同步简历</span>
+            ${ICONS.sparkles}<span id="cta-label">请先同步简历</span>
           </button>
           <div class="cta-subrow">
             <p class="cta-desc" id="cta-desc">${CTA_DESC_DEFAULT}</p>
             <button type="button" class="text-link" id="btn-fill">手动映射填充</button>
             <button type="button" class="text-link hidden" id="btn-cancel-fill">取消填入</button>
           </div>
-          <p class="cta-note hidden" id="cta-note"></p>
+          <div class="cta-note hidden" id="cta-note"></div>
         </section>
 
-        <section class="card hidden" id="mod-record">
+        <section class="hidden" id="mod-record">
           <button type="button" class="btn-record" id="btn-record">
             <span class="cta-spinner hidden" id="record-spinner" aria-hidden="true"></span>
-            <span id="record-label">记录本页投递</span>
+            ${ICONS.bookmark}<span id="record-label">记录本页投递</span>
           </button>
-          <p class="record-desc">识别当前页面的公司与岗位，自动存入投递记录（App 内可查看）</p>
+          <p class="record-desc">识别当前页的公司与岗位，存入投递记录</p>
           <div class="record-result hidden" id="record-result" role="status"></div>
         </section>
 
@@ -242,7 +277,7 @@ function render() {
   const ctaSpinner = app.querySelector("#cta-spinner")!;
   const ctaLabel = app.querySelector<HTMLSpanElement>("#cta-label")!;
   const ctaDesc = app.querySelector<HTMLParagraphElement>("#cta-desc")!;
-  const ctaNote = app.querySelector<HTMLParagraphElement>("#cta-note")!;
+  const ctaNote = app.querySelector<HTMLDivElement>("#cta-note")!;
   const btnCancelFill = app.querySelector<HTMLButtonElement>("#btn-cancel-fill")!;
   const btnFill = app.querySelector<HTMLButtonElement>("#btn-fill")!;
   const dataStrip = app.querySelector("#data-strip")!;
@@ -311,14 +346,14 @@ function render() {
     kind: "err" | "warn" | "info" = "info",
     withRetry = false
   ) => {
-    ctaNote.classList.remove("hidden", "err", "warn", "info");
+    ctaNote.classList.remove("hidden", "err", "warn", "info", "fill-review");
     ctaNote.classList.add(kind);
     ctaNote.textContent = text;
     if (withRetry) {
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.className = "text-link";
-      retry.textContent = "重试";
+      retry.className = "btn-ghost-sm fill-retry";
+      retry.textContent = "重新填表";
       retry.addEventListener("click", () => {
         if (ctaState === "running") return;
         ctaNote.classList.add("hidden");
@@ -358,11 +393,22 @@ function render() {
   });
 
   if (inFloatPanel) {
-    const postHeight = () => {
-      postToPanel({ sa: "resize", h: Math.ceil(document.body.scrollHeight) });
+    let scheduled = false;
+    let lastHeight = 0;
+    const scheduleHeight = () => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        // 测量内容本身，避免把 iframe 视口高度重新上报给外壳。
+        const height = Math.ceil(app.getBoundingClientRect().height);
+        if (height <= 0 || height === lastHeight) return;
+        lastHeight = height;
+        postToPanel({ sa: "resize", h: height });
+      });
     };
-    new ResizeObserver(postHeight).observe(document.body);
-    postHeight();
+    new ResizeObserver(scheduleHeight).observe(app);
+    scheduleHeight();
   }
 
   /* —— 扩展选项抽屉 —— */
@@ -451,7 +497,7 @@ function render() {
     showMsg("");
     try {
       await logoutRemote();
-      showMsg("已退出登录", "ok");
+      showMsg("已退出登录");
       await refreshState();
     } catch (e) {
       showMsg(e instanceof Error ? e.message : String(e), "err");
@@ -739,7 +785,6 @@ function render() {
       const fieldResultMap = new Map<string, import("../shared/pluginTypes").PluginFieldFeedbackItem>();
       let siteId: string | null = null;
       let totalApplied = 0;
-      let totalSkipped = 0;
       let partialApplying = false;
       /** 看门狗提示只弹一次 */
       let watchdogNotified = false;
@@ -779,7 +824,6 @@ function render() {
             for (const sel of pr.newSelectors) filledSelectors.add(sel);
           }
           totalApplied += pr.applied ?? 0;
-          totalSkipped += pr.skipped ?? 0;
           if (pr.fieldResults) {
             for (const fr of pr.fieldResults) {
               if (fr?.selector) fieldResultMap.set(fr.selector, fr);
@@ -885,7 +929,9 @@ function render() {
           let ar: {
             ok: boolean;
             error?: string;
-            emptyAssignments?: boolean;
+            frameId?: number;
+            retainedFields?: { selector: string; label?: string | null }[];
+            fieldLabels?: Record<string, string>;
             result?: { ok: boolean; applied?: number; skipped?: number; error?: string };
             fieldResults?: import("../shared/pluginTypes").PluginFieldFeedbackItem[];
           } | undefined;
@@ -916,27 +962,130 @@ function render() {
               if (fr?.selector) fieldResultMap.set(fr.selector, fr);
             }
           }
-          const a = (ar.result?.applied ?? 0) + totalApplied;
-          const sk = (ar.result?.skipped ?? 0) + totalSkipped;
           activeFillTaskId = null;
-          if (ar.emptyAssignments === true && totalApplied === 0) {
-            setDesc("已完成（无可写入项）");
-            showNote(
-              "云端未返回可自动写入的项（0 条）。请核对简历与模型输出；需人工项已在页面上尝试标红。",
-              "info",
-              true
-            );
-            setCta(idleCtaState());
-            return;
+          const resultEntries = [...fieldResultMap.values()];
+          const filled = new Set(resultEntries.filter((item) => item.status === "filled").map((item) => item.selector));
+          const retained = new Set((ar.retainedFields ?? []).map((item) => item.selector).filter((selector) => !filled.has(selector)));
+          const needsReview = new Map<string, { field: PluginBlockedFieldDto; reason: string }>();
+          const missing = new Set<string>();
+          const addReview = (field: PluginBlockedFieldDto, reason: string) => {
+            const key = field.selector || field.clientFieldKey || field.dataFormFieldId || field.i18nLabel;
+            if (key) needsReview.set(key, { field, reason });
+          };
+          for (const field of res.blockedFields ?? []) {
+            if (field.selector && (filled.has(field.selector) || retained.has(field.selector))) continue;
+            const reason = field.reason ?? "";
+            const missingValue = /^(missing_value|no_value|missing_resume_value|missing_resume_data)$/.test(reason);
+            if (missingValue && field.selector) missing.add(field.selector);
+            addReview(field, missingValue ? "缺少简历数据" : reason === "no_mapping" || reason === "ambiguous" ? "无法匹配" : "需手动处理");
           }
-          setDesc(`已写入 ${a} 个控件，跳过 ${sk} 个`);
-          markCtaDone();
+          for (const item of resultEntries) {
+            if (item.status === "error" && !needsReview.has(item.selector)) {
+              addReview({ selector: item.selector, clientFieldKey: item.clientFieldKey },
+                item.failReason === "option_not_found" ? "无法匹配" : "写入失败");
+            }
+          }
+          for (const item of res.assignments ?? []) {
+            const selector = item.selector || "";
+            if (!selector || retained.has(selector)) continue;
+            if (filled.has(selector) && needsBirthDateReview({
+              ...item, labelText: item.labelText || ar.fieldLabels?.[selector],
+            })) {
+              addReview({ selector, clientFieldKey: item.clientFieldKey }, "出生日期建议核对");
+            } else if (!filled.has(selector) && !item.value?.trim() && !item.subAssignments?.length) {
+              const missingValue = /missing|no_value|缺少|缺失/i.test(item.skipReason || "");
+              if (missingValue) missing.add(selector);
+              addReview({ selector, clientFieldKey: item.clientFieldKey }, missingValue ? "缺少简历数据" : "需核对填入方案");
+            }
+          }
+          const written = Math.max(filled.size, (ar.result?.applied ?? 0) + totalApplied);
+          const unmatched = [...needsReview.values()].filter((item) => item.reason === "无法匹配").length;
+          setDesc(CTA_DESC_DEFAULT);
+          if (written > 0) markCtaDone();
+          else setCta(idleCtaState());
           badgeIdle();
-          // 降级结果（LLM 未完整参与）的 hint 必须透传给用户；hint 承诺
-          // 「点击重试」时直接给重试按钮，动作 = 重新提交一次 autofill 任务
           const degradedHint = (res.hint ?? "").trim();
-          if (degradedHint) {
-            showNote(degradedHint, "warn", /重试/.test(degradedHint));
+          const canRetry = /重试/.test(degradedHint);
+          showNote("", "info", canRetry);
+          ctaNote.classList.add("fill-review");
+          const retry = ctaNote.querySelector(".fill-retry");
+          retry?.remove();
+          ctaNote.append(elFragment(`
+            <div class="fill-review-header" role="status">
+              <span class="fill-review-mark${written ? " is-success" : ""}" aria-hidden="true">${written ? "✓" : "–"}</span>
+              <div>
+                <h2>已填 <strong>${written}</strong> 项</h2>
+                <p>已保留 ${retained.size} · 无法匹配 ${unmatched} · 缺少数据 ${missing.size}</p>
+              </div>
+            </div>
+          `));
+
+          if (needsReview.size) {
+            const details = document.createElement("details");
+            details.className = "fill-review-fields";
+            const summary = document.createElement("summary");
+            summary.className = "fill-review-toggle";
+            const heading = document.createElement("span");
+            heading.textContent = `${needsReview.size} 项需要核对`;
+            const toggleLabel = document.createElement("span");
+            toggleLabel.className = "fill-review-toggle-label";
+            toggleLabel.textContent = "展开";
+            summary.append(heading, toggleLabel);
+            details.append(summary);
+            details.addEventListener("toggle", () => {
+              toggleLabel.textContent = details.open ? "收起" : "展开";
+            });
+            const list = document.createElement("ul");
+            list.className = "fill-review-list";
+            for (const { field, reason } of needsReview.values()) {
+              const row = document.createElement("li");
+              row.className = "fill-review-row";
+              const label = (field.selector && ar.fieldLabels?.[field.selector]) || field.i18nLabel ||
+                (reason.includes("出生") ? "出生日期" : "待核对字段");
+              const copy = document.createElement("div");
+              const name = document.createElement("strong");
+              name.textContent = label;
+              const explanation = document.createElement("span");
+              explanation.textContent = reason;
+              copy.append(name, explanation);
+              row.append(copy);
+              const frameId = ar.frameId;
+              if (frameId != null) {
+                const locate = document.createElement("button");
+                locate.type = "button";
+                locate.className = "fill-review-locate";
+                locate.append(elFragment(ICONS.locate), "定位");
+                locate.setAttribute("aria-label", `前往字段：${label}`);
+                locate.addEventListener("click", async () => {
+                  const result = await sendBg<{ ok: boolean }>({
+                    type: "REVEAL_AUTOFILL_FIELD", tabId: tab.id, frameId, expectedUrl: pageUrl, field,
+                  }).catch(() => undefined);
+                  if (!result?.ok) showMsg("字段已变化，请在当前页核对", "info");
+                });
+                row.append(locate);
+              }
+              list.append(row);
+            }
+            details.append(list);
+            ctaNote.append(details);
+          }
+
+          const resultNotes = fillResultNotes(degradedHint);
+          if (resultNotes.length || retry) {
+            const footer = document.createElement("div");
+            footer.className = "fill-review-footer";
+            if (resultNotes.length) {
+              const notes = document.createElement("div");
+              notes.className = "fill-review-notes";
+              for (const part of resultNotes) {
+                const paragraph = document.createElement("p");
+                paragraph.textContent = part;
+                notes.append(paragraph);
+              }
+              footer.append(notes);
+            }
+            if (retry) footer.append(retry);
+            ctaNote.append(footer);
           }
 
           if (resumeId != null) {

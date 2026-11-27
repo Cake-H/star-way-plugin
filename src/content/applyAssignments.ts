@@ -5,6 +5,7 @@ import {
   setInputValue,
   setSelectMultipleValue,
   setSelectValue,
+  findSelectOption,
   typeInputSearchText,
 } from "../shared/fill";
 import type {
@@ -815,11 +816,21 @@ function cascadeSettleMs(a: PluginFieldAssignmentDto): number {
   return 520;
 }
 
+function geographicRank(a: PluginFieldAssignmentDto): number | null {
+  const label = `${a.labelText || ""} ${a.i18nLabel || ""}`;
+  // Combined or preference controls are not a simple province/city/district chain.
+  if (/意向|期望|省市|城市区|province.*city/i.test(label)) return null;
+  if (/省份|所在省|^\s*省\s*$|province/i.test(label)) return 0;
+  if (/所在城市|^\s*(城市|市|city)\s*$/i.test(label)) return 1;
+  if (/所在区县|^\s*(区县|区|district)\s*$/i.test(label)) return 2;
+  return null;
+}
+
 /** 与后端 order 对齐；同 order 再按级联题面排序 */
 export function sortAssignmentsByOrder(
   list: PluginFieldAssignmentDto[]
 ): PluginFieldAssignmentDto[] {
-  return [...list].sort((a, b) => {
+  const ordered = [...list].sort((a, b) => {
     const oa = a.order ?? 10_000;
     const ob = b.order ?? 10_000;
     if (oa !== ob) return oa - ob;
@@ -835,6 +846,10 @@ export function sortAssignmentsByOrder(
     if (ca !== cb) return ca - cb;
     return (a.selector || "").localeCompare(b.selector || "");
   });
+  const geographic = ordered.filter((a) => geographicRank(a) != null);
+  geographic.sort((a, b) => geographicRank(a)! - geographicRank(b)!);
+  let index = 0;
+  return ordered.map((a) => geographicRank(a) == null ? a : geographic[index++]!);
 }
 
 /** 单条写入（不含 subAssignments / combobox 特判）；true 表示已写入 */
@@ -4358,6 +4373,25 @@ export async function applyOneAssignmentAsync(
     }
     return ok;
   }
+  const ctrl = matched ? resolveNativeFillElement(matched) : null;
+  const rank = geographicRank(a);
+  if (ctrl instanceof HTMLSelectElement && rank != null && rank > 0) {
+    const value = (a.value ?? "").trim();
+    if (!value) return false;
+    let candidate = ctrl;
+    const initialValue = ctrl.value;
+    const ready = await waitForCondition(() => {
+      const target = resolveAssignmentTarget(a);
+      const current = target ? resolveNativeFillElement(target) : null;
+      if (!(current instanceof HTMLSelectElement) || current.disabled) return false;
+      candidate = current;
+      return Boolean(findSelectOption(current, value));
+    }, { timeoutMs: 2500 });
+    if (!ready || (candidate.value && candidate.value !== initialValue && !findSelectOption(candidate, value)?.selected)) return false;
+    if (!setSelectValue(candidate, value)) return false;
+    markFilled(candidate);
+    return true;
+  }
   if (shouldUseTypeaheadPath(a, matched)) {
     const ok = await applyDropdownAssignment(a);
     if (ok) noteEducationCascadeSuccess(a);
@@ -4464,7 +4498,8 @@ function classifyAssignmentOutcome(
   } else if (
     isCheckableMode(a) ||
     ["multi_select", "cascader"].includes((a.interactionMode || "").toLowerCase()) ||
-    resolveCheckableTarget(matched, false)
+    resolveCheckableTarget(matched, false) ||
+    resolveNativeFillElement(matched) instanceof HTMLSelectElement
   ) {
     failReason = "option_not_found";
   } else if (shouldUseTypeaheadPath(a, matched)) {

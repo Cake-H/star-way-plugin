@@ -14,6 +14,7 @@ import {
   clearAllFieldHighlights,
   finalizeAutofillStepHighlights,
   highlightBlockedFields,
+  revealAutofillField,
   markAutofillStepSkipped,
   setAutofillStepHighlight,
 } from "./fillHighlights";
@@ -28,6 +29,7 @@ import type {
 
 type ContentMsg =
   | { type: "RUN_FILL" }
+  | { type: "REVEAL_AUTOFILL_FIELD"; expectedUrl: string | null; field: PluginBlockedFieldDto }
   | { type: "TOGGLE_FLOAT_PANEL" }
   | { type: "COLLECT_JOB_PAGE_SNAPSHOT" }
   | {
@@ -98,6 +100,11 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
         }
       })();
       return true;
+    }
+
+    if (msg?.type === "REVEAL_AUTOFILL_FIELD") {
+      sendResponse({ ok: msg.expectedUrl === location.href && revealAutofillField(msg.field) });
+      return false;
     }
 
     if (msg?.type === "COLLECT_JOB_PAGE_SNAPSHOT") {

@@ -512,3 +512,14 @@ export function addErrorHighlight(
   if (!el) return;
   setErrorRing(el, title ?? undefined);
 }
+
+/** Scroll to the same field used for the fill-result highlight. */
+export function revealAutofillField(field: PluginBlockedFieldDto): boolean {
+  const target = locateBlockedFieldRoot(field);
+  if (!target || target.getClientRects().length === 0) return false;
+  target.scrollIntoView({
+    block: "center",
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  });
+  return true;
+}

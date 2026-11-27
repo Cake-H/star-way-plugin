@@ -464,6 +464,7 @@ type Msg =
   | { type: "SET_SELECTED_RESUME"; resumeId: number | string }
   | { type: "SAVE_MAPPINGS"; rules: SiteMappingRule[] }
   | { type: "FILL_TAB"; tabId: number }
+  | { type: "REVEAL_AUTOFILL_FIELD"; tabId: number; frameId: number; expectedUrl: string | null; field: import("../shared/pluginTypes").PluginBlockedFieldDto }
   | { type: "FLOAT_PANEL_GET_STATE" }
   | { type: "FLOAT_PANEL_SET_STATE"; open: boolean }
   | {
@@ -627,6 +628,17 @@ chrome.runtime.onMessage.addListener(
                 "无法与页面通信（可能为受限页或未注入脚本），请刷新招聘页后重试。",
             });
           }
+          return;
+        }
+
+        if (msg.type === "REVEAL_AUTOFILL_FIELD") {
+          const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (active?.id !== msg.tabId || (sender.tab?.id != null && sender.tab.id !== msg.tabId)) {
+            sendResponse({ ok: false });
+            return;
+          }
+          const result = await sendMessageToFrame(msg.tabId, msg.frameId, msg).catch(() => null);
+          sendResponse(result ?? { ok: false });
           return;
         }
 
@@ -832,6 +844,13 @@ chrome.runtime.onMessage.addListener(
               result: r,
               fieldResults: r.fieldResults ?? [],
               emptyAssignments: quiet,
+              frameId: ctx.frameId,
+              retainedFields: ctx.fields
+                .filter((field) => field.selector && field.currentValue?.trim())
+                .map((field) => ({ selector: field.selector, label: field.labelText || field.i18nLabel })),
+              fieldLabels: Object.fromEntries(ctx.fields
+                .filter((field) => field.selector)
+                .map((field) => [field.selector, field.labelText || field.i18nLabel || "未命名字段"])),
             });
           } catch {
             sendResponse({

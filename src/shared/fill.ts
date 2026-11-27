@@ -326,35 +326,30 @@ function selectAliases(val: string): string[] {
   return [...out];
 }
 
-/** 原生 select：按 value 或可见文案匹配 option 并提交；未匹配时不乱写、返回 false */
-export function setSelectValue(el: HTMLSelectElement, val: string): boolean {
-  activateFormControl(el);
-  const needle = val.trim();
-  if (!needle) return false;
+/** Match a real option without changing the control, so dependent select options can load first. */
+export function findSelectOption(el: HTMLSelectElement, value: string): HTMLOptionElement | undefined {
+  const needle = value.trim();
+  if (!needle) return undefined;
+  const options = Array.from(el.options).filter(
+    (opt) => opt.value.trim() && !opt.disabled && !opt.closest("optgroup:disabled")
+  );
+  const exact = options.find((opt) => opt.value === needle || (opt.textContent || "").trim() === needle);
+  if (exact) return exact;
+  const aliases = selectAliases(needle);
+  return options.find((opt) => {
+    const optionValue = normalizeForMatch(opt.value);
+    const label = normalizeForMatch(opt.textContent || "");
+    return aliases.some((alias) => alias && (alias === optionValue || (label && (label.includes(alias) || alias.includes(label)))));
+  });
+}
 
-  let matched = false;
-  for (const opt of Array.from(el.options)) {
-    if (opt.value === needle || (opt.textContent || "").trim() === needle) {
-      el.value = opt.value;
-      matched = true;
-      break;
-    }
-  }
-  if (!matched) {
-    const aliases = selectAliases(needle);
-    for (const opt of Array.from(el.options)) {
-      const ov = normalizeForMatch(opt.value);
-      const ot = normalizeForMatch(opt.textContent || "");
-      if (aliases.some((a) => a === ov || a === ot || ot.includes(a) || a.includes(ot))) {
-        el.value = opt.value;
-        matched = true;
-        break;
-      }
-    }
-  }
-  if (!matched) return false;
+export function setSelectValue(el: HTMLSelectElement, value: string): boolean {
+  const option = findSelectOption(el, value);
+  if (!option || el.disabled) return false;
+  activateFormControl(el);
+  el.value = option.value;
   commitFormControlValue(el);
-  return true;
+  return el.value === option.value;
 }
 
 /**
