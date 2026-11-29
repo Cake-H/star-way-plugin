@@ -982,7 +982,8 @@ function render() {
           for (const item of resultEntries) {
             if (item.status === "error" && !needsReview.has(item.selector)) {
               addReview({ selector: item.selector, clientFieldKey: item.clientFieldKey },
-                item.failReason === "option_not_found" ? "无法匹配" : "写入失败");
+                item.failReason === "readonly" ? "网站已锁定，请核对" :
+                  item.failReason === "option_not_found" ? "无法匹配" : "写入失败");
             }
           }
           for (const item of res.assignments ?? []) {

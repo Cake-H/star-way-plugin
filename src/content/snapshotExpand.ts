@@ -396,6 +396,7 @@ function countNumberedModuleTitlesInScope(scope: Element, signal: string): numbe
 
 function estimateExistingModuleRows(scope: Element | null, signal: string): number {
   if (!scope) return 0;
+  if (scope.matches("[id][class*=gridContainer___]")) return scope.querySelectorAll("[class*=formGroupItem___]").length;
   return Math.max(
     countIndexedEntriesFromDataFormFieldIds(scope, signal),
     countNumberedModuleTitlesInScope(scope, signal),
@@ -412,6 +413,10 @@ function findScopeForSectionGroup(grp: (typeof SECTION_TITLE_GROUPS)[number]): E
 }
 
 function findSectionScopeForTitleDeep(needle: string): Element | null {
+  for (const section of document.querySelectorAll<HTMLElement>("[id][class*='gridContainer___']")) {
+    const title = section.querySelector(":scope > [class*='titleContainer___']")?.firstChild?.textContent;
+    if (title?.replace(/[＊*]/g, "").trim() === needle) return section;
+  }
   for (const node of queryDeepAll(SECTION_TITLE_SELECTOR)) {
     const text = (node.textContent || "").replace(/\s+/g, " ").trim();
     if (text.length > 140) continue;
@@ -495,6 +500,72 @@ function findModuleAddButton(scope: Element, grp: (typeof SECTION_TITLE_GROUPS)[
   return null;
 }
 
+// JD uses one shared row list for languages, certificates and skills. A row only
+// exposes its detail fields after the first select has a committed type.
+async function expandJdSections(counts: Map<string, number>): Promise<void> {
+  let clicks = 0;
+  const cap = (key: string) => Math.min(counts.get(key) ?? 0, MAX_EXPAND_ROWS_PER_SIGNAL);
+  const sections = [
+    ["edu", "education"], ["experience", "internship"], ["program", "project"],
+    ["campus", "campus"], ["honor", "competition"], ["thesis", "paper"], ["patent", "patent"],
+  ];
+  const section = (id: string) => document.querySelector<HTMLElement>(`[id="${id}"][class*="gridContainer___"]`);
+  const rows = (id: string) => Array.from(section(id)?.querySelectorAll<HTMLElement>("[class*='formGroupItem___']") ?? []);
+  async function add(id: string): Promise<boolean> {
+    const before = rows(id).length;
+    const button = Array.from(section(id)?.querySelectorAll<HTMLElement>("a[class*='addBtn___']") ?? [])
+      .find(b => isClickableVisible(b) && /^\s*[+＋]?\s*添加\s*$/.test(b.innerText));
+    if (!button || clicks >= MAX_EXPAND_CLICKS_STRUCTURED) return false;
+    clicks++;
+    safeClick(button);
+    for (let i = 0; i < 15; i++) {
+      if (rows(id).length > before) return true;
+      await sleep(100);
+    }
+    return false;
+  }
+  for (const [id, key] of sections) {
+    const want = cap(key!);
+    while (rows(id!).length < want && await add(id!)) { /* count again after React renders */ }
+  }
+
+  async function expandType(id: string, type: string, want: number): Promise<void> {
+    const trigger = (row: HTMLElement) => row.querySelector<HTMLElement>(".ant-select-selection[role='combobox']");
+    const value = (row: HTMLElement) => trigger(row)?.querySelector(".ant-select-selection-selected-value")?.textContent?.trim();
+    while (rows(id).filter(row => value(row) === type).length < want) {
+      let row = rows(id).find(r => trigger(r) && !value(r));
+      if (!row) {
+        if (!await add(id)) break;
+        row = rows(id).find(r => trigger(r) && !value(r));
+      }
+      const select = row && trigger(row);
+      if (!row || !select || select.closest(".ant-select-disabled")) break;
+      safeClick(select);
+      try {
+        let option: HTMLElement | undefined;
+        for (let i = 0; i < 10 && !option; i++) {
+          const menu = document.getElementById(select.getAttribute("aria-controls") ?? "");
+          option = Array.from(menu?.querySelectorAll<HTMLElement>("[role='option']:not([aria-disabled='true'])") ?? [])
+            .find(o => isClickableVisible(o) && o.textContent?.trim() === type);
+          if (!option) await sleep(60);
+        }
+        if (!option) break;
+        safeClick(option);
+        for (let i = 0; i < 10 && value(row) !== type; i++) await sleep(60);
+        if (value(row) !== type) break;
+      } finally {
+        if (select.getAttribute("aria-expanded") === "true")
+          document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      }
+    }
+  }
+  await expandType("honor", "奖学金", cap("jdScholarship"));
+  await expandType("honor", "评优表彰", cap("jdCommendation"));
+  await expandType("honor", "竞赛奖项", cap("jdContest"));
+  await expandType("skill", "证书", cap("certificate"));
+  await expandType("skill", "外语语种", cap("language"));
+}
+
 async function waitForModuleRows(scope: Element, signal: string, before: number): Promise<number> {
   const deadline = Date.now() + 1500;
   while (Date.now() < deadline && scope.isConnected) {
@@ -560,6 +631,12 @@ export async function expandResumeSectionsBeforeSnapshot(
   // 字节校招 formily 数组卡片页：确定性映射展开，跳过通用标题推断
   if (isBytedFormilyArrayPage()) {
     await expandBytedFormilySections(counts, totalBudget);
+    refreshAutofillHighlightShadowStyles();
+    return;
+  }
+
+  if (location.hostname === "campus.jd.com" && document.querySelector("[id][class*='gridContainer___']")) {
+    await expandJdSections(counts);
     refreshAutofillHighlightShadowStyles();
     return;
   }

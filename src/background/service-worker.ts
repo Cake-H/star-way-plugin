@@ -1,3 +1,4 @@
+import { conflictsWithDocumentTarget, deferredDocumentSelectors, needsFinalTextCheck } from "../shared/documentFields";
 import {
   fetchAutofillContext,
   fetchMappings,
@@ -218,6 +219,29 @@ async function collectAutofillPick(
     moduleCountsRecord = undefined;
   }
 
+  // JD separates internships from full-time work and reveals award fields by award type.
+  // The counts endpoint gives totals only. Read the selected cloud draft for those subtypes.
+  if (moduleCountsRecord && (moduleCountsRecord.work || moduleCountsRecord.competition)) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.url && new URL(tab.url).hostname === "campus.jd.com") {
+        const { draft } = await fetchResumeDetail(rid);
+        if (Array.isArray(draft.works)) {
+          moduleCountsRecord.internship = draft.works.filter(w => /^(INTERN|INTERNSHIP|实习)$/i.test(w?.employmentNature ?? "")).length;
+        }
+        if (Array.isArray(draft.awards)) {
+          for (const award of draft.awards) {
+            const name = String(award?.awardName ?? "");
+            const kind = /奖学金/.test(name) ? "jdScholarship" : /优秀员工|优秀学生干部|三好学生|优秀毕业生/.test(name)
+              ? "jdCommendation" : /竞赛|大赛/.test(name) ? "jdContest" : null;
+            if (kind) moduleCountsRecord[kind] = (moduleCountsRecord[kind] ?? 0) + 1;
+          }
+        }
+      }
+    } catch (error) {
+      console.warn("[sa-expand] JD resume subtype counts unavailable", error instanceof Error ? error.name : "error");
+    }
+  }
   const snapOpts = { moduleCounts: moduleCountsRecord };
   let picked = await collectSnapshotFromBestFrame(tabId, snapOpts);
   // 0 字段快照等同未采到：走注入重试；仍为空则报诊断错误，不提交空任务白扣额度
@@ -414,10 +438,13 @@ function mergeSnapshotFieldMetaIntoAssignments(
     });
   };
 
-  return assignments.map((a) => {
+  return assignments.flatMap((a) => {
     const next: PluginFieldAssignmentDto = { ...a };
     if (next.subAssignments?.length) {
-      next.subAssignments = next.subAssignments.map((sub): PluginSubAssignmentDto => {
+      next.subAssignments = next.subAssignments.flatMap((sub): PluginSubAssignmentDto[] => {
+        // 旧计划可能把 id_number 与 id_type 都指向同一个下拉。以精确快照角色为准。
+        const actual = fields.find(field => field.selector === sub.selector);
+        if (actual && conflictsWithDocumentTarget(sub, actual)) return [];
         const s: PluginSubAssignmentDto = { ...sub };
         const fs = metaFor(s.selector, s.labelText, null, s.clientFieldKey);
         if (fs) {
@@ -435,8 +462,9 @@ function mergeSnapshotFieldMetaIntoAssignments(
             s.prefilledValue = fs.currentValue;
           }
         }
-        return s;
+        return [s];
       });
+      if (!next.subAssignments.length) return [];
     }
     const f = metaFor(a.selector ?? undefined, a.labelText, a.compoundSegment, a.clientFieldKey);
     if (!f) return next;
@@ -797,9 +825,13 @@ chrome.runtime.onMessage.addListener(
             const result = msg.result;
             // §8.3：result 是 partial 的超集，只需补填「result 有而 partial 未填成功」的差集
             const alreadyFilled = new Set(msg.filledSelectors ?? []);
-            const diffAssignments = (result.assignments ?? []).filter(
-              (a) => a.selector && !alreadyFilled.has(a.selector)
-            );
+            const plan = result.assignments ?? [];
+            const diffAssignments = plan.filter(a => a.selector && !alreadyFilled.has(a.selector));
+            const priorTextChecks = mergeSnapshotFieldMetaIntoAssignments(
+              mergeAssignmentLabels(plan.filter(a => alreadyFilled.has(a.selector)), ctx.fields), ctx.fields
+            ).flatMap(a => a.subAssignments?.length
+              ? a.subAssignments.map(sub => ({ ...sub, targetRole: sub.targetRole ?? null }))
+              : [a]).filter(needsFinalTextCheck);
             const assignments = mergeSnapshotFieldMetaIntoAssignments(
               mergeAssignmentLabels(diffAssignments, ctx.fields),
               ctx.fields
@@ -814,6 +846,7 @@ chrome.runtime.onMessage.addListener(
               stepDelayMs: 120,
               snapshotFieldLabels,
               blockedFields: result.blockedFields ?? [],
+              priorTextChecks,
               // 增量补填：保留 partial 期间已填控件的描边与 fill 标记
               preserveMarks: alreadyFilled.size > 0,
               dateFieldPrecision: ctx.datePrecision ?? null,
@@ -872,8 +905,10 @@ chrome.runtime.onMessage.addListener(
           try {
             const result = msg.result;
             const alreadyFilled = new Set(msg.filledSelectors ?? []);
+            const deferred = deferredDocumentSelectors(ctx.fields);
             const newAssignments = (result.assignments ?? []).filter(
-              (a) => a.selector && !alreadyFilled.has(a.selector)
+              (a) => a.selector && !alreadyFilled.has(a.selector) && !deferred.has(a.selector) &&
+                !a.subAssignments?.some(sub => deferred.has(sub.selector))
             );
             if (!newAssignments.length) {
               sendResponse({ ok: true, applied: 0, skipped: 0, newSelectors: [] });

@@ -1,9 +1,9 @@
 import type { PluginPageFormFieldDto, PluginPageFormSnapshotDto } from "../shared/pluginTypes";
 import {
   assignModuleClientFieldKeys,
-  clearSnapshotFieldPositions,
+  clearSnapshotFieldTargets,
   dedupeSnapshotFieldsByLabel,
-  rememberSnapshotFieldPosition,
+  rememberSnapshotFieldTarget,
 } from "./formModule";
 import { pickPrimaryWritableControl, resolveNativeFillElement } from "./applyAssignments";
 import {
@@ -177,6 +177,11 @@ function resolveFieldCaption(el: HTMLElement): string {
    * closest("label") 之前——Moka 的 sd-Select 用 <label> 做控件壳，壳文本是
    * 「请选择」类占位值，先走到 label 分支会把占位文案当成题面。
    */
+  const platformLabel = el.closest(".aui-form-item")?.querySelector(":scope > .aui-form-item__label")
+    ?? el.closest("[class*='fieldItem___']")?.querySelector(":scope > [class*='filedName___']");
+  const platformCaption = cleanCaption(platformLabel?.textContent).replace(/^[*＊]|[:：]$/g, "").trim();
+  if (platformCaption) return platformCaption;
+  if (el.closest(".phone-box") && el.closest(".view-form-item-content-phone")) return "联系电话";
   const mokaField = el.closest("[class*='apply-field-']");
   if (mokaField) {
     const t = mokaField.querySelector("[class*='title-']");
@@ -890,7 +895,8 @@ function resolveSnapshotInteractionMode(
   // 级联选择器优先于普通下拉（el-cascader 外壳同样命中 combobox 探测）
   if (el.closest(CASCADER_SHELL_SEL)) return "cascader";
 
-  const inferred = inferInteractionMode(el);
+  if (el.closest(".aui-form-item .picker") && resolveFieldCaption(el) === "出生日期") return "date_picker";
+  const inferred = el.closest(".aui-select") ? "combobox_typeahead" : inferInteractionMode(el);
   if (inferred === "multi_select") return "multi_select";
   const typeahead = inferred === "combobox_typeahead";
 
@@ -1285,6 +1291,21 @@ export async function enrichSnapshotWithDropdownSamples(
       continue;
     }
     if (!(matched instanceof HTMLElement)) continue;
+    if (matched.matches(".ant-select-selection[role='combobox']") && matched.closest("[class*='fieldItem___']") &&
+        !matched.querySelector("input") && !f.currentValue) {
+      probes++;
+      matched.click();
+      try {
+        const menu = () => document.getElementById(matched.getAttribute("aria-controls") ?? "");
+        for (let i = 0; i < 4 && Date.now() < deadline; i++) {
+          await sleepMs(45);
+          const labels = Array.from(menu()?.querySelectorAll<HTMLElement>("[role='option']:not([aria-disabled='true'])") ?? [])
+            .filter(n => n.getBoundingClientRect().height > 0).map(n => n.textContent?.trim() ?? "").filter(Boolean);
+          if (labels.length) { f.optionLabelsSample = labels.slice(0, 40); break; }
+        }
+      } finally { dismissOpenOverlays(); }
+      continue;
+    }
     const ctrl = resolveNativeFillElement(matched);
     if (!ctrl) continue;
 
@@ -1344,7 +1365,7 @@ function snapshotFieldDto(
 ): PluginPageFormFieldDto | null {
   const selector = buildFieldSelector(el);
   if (!selector) return null;
-  rememberSnapshotFieldPosition(selector, el);
+  rememberSnapshotFieldTarget(selector, el);
 
   const tagName = el.tagName.toLowerCase();
   let inputType: string | undefined;
@@ -1698,7 +1719,7 @@ function collapseCheckableGroups(
 
 /** 采集当前页表单快照，供 POST /resume/autofill-plan */
 export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
-  clearSnapshotFieldPositions();
+  clearSnapshotFieldTargets();
   const fields: PluginPageFormFieldDto[] = [];
   const seen = new Set<string>();
 
@@ -1735,6 +1756,12 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
       const formilyHost = el.closest("[data-form-field-id]");
       const rowForCompound = findFieldRowRoot(el) ?? (formilyHost instanceof Element ? formilyHost : null);
       let compoundSegment = inferCompoundSegment(el, rowForCompound);
+      const auiRow = el.closest(".aui-form-item");
+      const auiLabel = auiRow?.querySelector(".aui-form-item__label")?.textContent?.trim();
+      if (auiLabel === "证件" && auiRow?.querySelector(".aui-select") && auiRow.querySelectorAll("input").length === 2) {
+        compoundSegment = el.closest(".aui-select") ? "id_type" : "id_number";
+      } else if (el.closest(".aui-select.areaCode-box")) compoundSegment = "dial_code";
+      else if (el.closest(".phone-box") && el.closest(".view-form-item-content-phone")) compoundSegment = "local_number";
       /**
        * Moka month-range 的年输入按壳内位置定半区（必须先于行级日期推断）：
        * 行级排序把「起年/起月/止年/止月」排成 4 个，止年（index 2）拿不到分段；
@@ -1776,6 +1803,24 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
     }
   }
 
+  // JD's older Ant controls often expose only the visible combobox, without a writable input.
+  for (const el of document.querySelectorAll<HTMLElement>("[class*='fieldItem___'] .ant-select-selection[role='combobox']")) {
+    if (fields.length >= MAX_FIELDS || !isVisible(el) || el.closest(".ant-select-disabled")) continue;
+    if (fields.some(f => { const n = querySelectorDeep(document, f.selector); return n && el.contains(n); })) continue;
+    const selector = buildFieldSelector(el);
+    if (!selector || seen.has(selector)) continue;
+    rememberSnapshotFieldTarget(selector, el);
+    const labelText = resolveFieldCaption(el);
+    const education = el.closest("#edu");
+    const row = el.closest("[class*='formGroupItem___']");
+    const index = education && row ? Array.from(education.querySelectorAll("[class*='formGroupItem___']")).indexOf(row) : -1;
+    const leaf = labelText === "学历层次" ? "degree" : labelText === "学习形式" ? "isFullTime" : undefined;
+    fields.push({ selector, tagName: "div", visible: true, labelText,
+      clientFieldKey: index >= 0 && leaf ? `education.${index}.${leaf}` : undefined,
+      currentValue: el.querySelector(".ant-select-selection-selected-value")?.textContent?.trim() ?? "",
+      interactionMode: el.querySelector("input") ? "combobox_typeahead" : "single_select" });
+    seen.add(selector);
+  }
   assignModuleClientFieldKeys(fields);
   ensureCompoundPairs(fields, seen);
   // 单选/多选组先折叠成 radiogroup 语义字段，再做题面去重（否则同组成员会被当重复题面丢掉）

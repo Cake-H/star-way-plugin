@@ -1,3 +1,4 @@
+import { documentRole, needsFinalTextCheck } from "../shared/documentFields";
 import {
   commitFormControlValue,
   forceCloseMtdSelectPopups,
@@ -166,46 +167,6 @@ const FILL_MARK = "data-sa-filled";
 /** 复合行「部分子项成功、部分真失败」的 assignment：反馈据此报 error 而非 filled */
 const compoundPartialFailures = new WeakSet<PluginFieldAssignmentDto>();
 
-function escCssAttr(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-/** Formily：`data-form-field-i18n-name="姓名"` 等直接定位表单项容器 */
-function tryFillByFormilyI18n(keys: string[], val: string): boolean {
-  const sorted = [...keys].filter(Boolean).sort((a, b) => b.length - a.length);
-  for (const k of sorted) {
-    let list: NodeListOf<Element>;
-    try {
-      list = document.querySelectorAll(
-        `[data-form-field-i18n-name="${escCssAttr(k)}"]`
-      );
-    } catch {
-      continue;
-    }
-    if (list.length !== 1) continue;
-    const host = list[0]!;
-    const inp = pickPrimaryWritableControl(host);
-    if (!inp || isFillMarked(inp)) continue;
-    if (inp instanceof HTMLSelectElement) {
-      // 未匹配到 option 时不得报成功
-      if (!setSelectValue(inp, val)) continue;
-    } else {
-      // 伪下拉过滤框不兜底直写（写字不提交选项，假成功）
-      if (
-        inp instanceof HTMLInputElement &&
-        (inp.closest(COMBOBOX_SHELL_SEL) ||
-          inp.getAttribute("role") === "combobox" ||
-          inp.getAttribute("aria-haspopup") === "listbox")
-      )
-        continue;
-      setInputValue(inp, val);
-    }
-    markFilled(inp);
-    return true;
-  }
-  return false;
-}
-
 function isFillMarked(el: Element): boolean {
   return el.hasAttribute(FILL_MARK);
 }
@@ -280,6 +241,9 @@ function isPrefilledSkip(a: PluginFieldAssignmentDto): boolean {
   try {
     const matched = resolveAssignmentTarget(a);
     if (!matched) return false;
+    if (matched.closest("[class*='fieldItem___']") && (matched.matches(".ant-select-selection") &&
+        matched.querySelector(".ant-select-selection-selected-value")?.textContent?.trim() ||
+        matched.closest(".ant-cascader-picker")?.querySelector(".ant-cascader-picker-label")?.textContent?.trim())) return true;
     const ctrl = resolveNativeFillElement(matched);
     if (!ctrl || isFillMarked(ctrl)) return false;
     if (ctrl instanceof HTMLTextAreaElement) {
@@ -296,21 +260,6 @@ function isPrefilledSkip(a: PluginFieldAssignmentDto): boolean {
   return false;
 }
 
-/** 含 open Shadow 的 input（字节等站点表单常在 Shadow 内） */
-function forEachDeepInput(
-  cb: (inp: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) => void
-): void {
-  const step = (root: Document | ShadowRoot) => {
-    root.querySelectorAll("input, textarea, select").forEach((n) => {
-      if (isFormControl(n)) cb(n);
-    });
-    root.querySelectorAll("*").forEach((el) => {
-      if (el instanceof Element && el.shadowRoot) step(el.shadowRoot);
-    });
-  };
-  step(document);
-}
-
 /**
  * 字节 / Ant Design / Semi 等常见封装：选择器可能命中外层节点，需下沉到真实 input。
  */
@@ -318,6 +267,7 @@ export function resolveNativeFillElement(
   el: Element | null
 ): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
   if (!el) return null;
+  if (el.matches(".ant-select-selection[role='combobox']") && el.closest("[class*='fieldItem___']")) return null;
 
   /** Formily：选择器命中外层 div 时，在带 data-form-field-id 的容器内取控件（勿在 isFormControl 前误伤多 input 行） */
   if (!isFormControl(el)) {
@@ -397,274 +347,6 @@ function tryContentEditable(host: Element, val: string): boolean {
   return true;
 }
 
-const LABEL_ROW_SELECTORS = [
-  ".arco-form-item",
-  ".semi-form-field",
-  ".semi-form-item",
-  ".ant-form-item",
-  ".byted-form-item",
-  "[class*='FormItem']",
-  "[class*='form-item']",
-  "[class*='FormField']",
-  "[class*='form-field']",
-  ".resume-module",
-  ".field-row",
-  "fieldset",
-  "tr",
-  ".ud-formily-item",
-  "[data-form-field-id]",
-] as const;
-
-/**
- * 路径选择器（body > div:nth…）在 React 页上易漂移；用采集时的题目标题在表单项内找真实控件。
- */
-function tryFillByLabelText(
-  labelText: string | null | undefined,
-  val: string
-): boolean {
-  const raw = labelText?.replace(/\s+/g, " ").trim() ?? "";
-  const noStar = raw.replace(/[\s*＊*]+$/, "").trim();
-  const noColon = noStar.replace(/[:：]\s*$/, "").trim();
-  /** 无题面时 keys 为空，仍可走 aria/占位（由其它路径合并进 labelText） */
-  const keys = Array.from(new Set([raw, noStar, noColon].filter(Boolean)));
-
-  const matchesKey = (text: string) => {
-    const t = text.replace(/\s+/g, " ").trim();
-    const ts = t.replace(/[\s*＊*]+$/, "").trim();
-    for (const k of keys) {
-      if (!k) continue;
-      if (t === k || ts === k) return true;
-      if (t.startsWith(`${k} `) || t.startsWith(`${k}*`) || t.startsWith(`${k}＊`))
-        return true;
-    }
-    return false;
-  };
-
-  const tryControl = (
-    inp: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-  ) => {
-    if (isFillMarked(inp)) return false;
-    if (inp instanceof HTMLSelectElement) {
-      // 未匹配到 option 时不得报成功（反馈会据此报 option_not_found）
-      if (!setSelectValue(inp, val)) return false;
-      markFilled(inp);
-      return true;
-    }
-    if (inp instanceof HTMLTextAreaElement) {
-      setInputValue(inp, val);
-      markFilled(inp);
-      return true;
-    }
-    if (inp instanceof HTMLInputElement) {
-      const type = (inp.type || "text").toLowerCase();
-      if (type === "checkbox" || type === "radio") return false;
-      // 伪下拉（美团 mtd-select 等）内的 input 是搜索/过滤框：直接写字不会提交选项，
-      // 只会留下"框里有字但没选中"的假成功，必须交给下拉点选路径
-      if (
-        inp.closest(COMBOBOX_SHELL_SEL) ||
-        inp.getAttribute("role") === "combobox" ||
-        inp.getAttribute("aria-haspopup") === "listbox"
-      ) {
-        return false;
-      }
-      setInputValue(inp, val);
-      markFilled(inp);
-      return true;
-    }
-    return false;
-  };
-
-  if (keys.length) {
-    const labelNodes = document.querySelectorAll(
-      "label, .arco-form-item-label, .semi-form-label, .ant-form-item-label, [class*='form-label'], [class*='FormLabel']"
-    );
-    for (const node of labelNodes) {
-      if (!(node instanceof HTMLElement)) continue;
-      const t = node.textContent ?? "";
-      if (!matchesKey(t)) continue;
-
-      const forId = node.getAttribute("for");
-      if (forId) {
-        const tar = document.getElementById(forId);
-        if (isFormControl(tar) && tryControl(tar)) return true;
-      }
-
-      for (const rs of LABEL_ROW_SELECTORS) {
-        const row = node.closest(rs);
-        const inp = pickControlInFormRow(row);
-        if (inp && tryControl(inp)) return true;
-      }
-    }
-
-    /** 部分站点标题是普通 span/div */
-    const broad = document.querySelectorAll("span, p, div, dt, th");
-    let checked = 0;
-    const maxBroad = 2400;
-    for (const node of broad) {
-      if (++checked > maxBroad) break;
-      if (!(node instanceof HTMLElement)) continue;
-      const t = node.textContent ?? "";
-      if (t.length > 80 || t.length < 1) continue;
-      if (!matchesKey(t)) continue;
-      for (const rs of LABEL_ROW_SELECTORS) {
-        const row = node.closest(rs);
-        const inp = pickControlInFormRow(row);
-        if (inp && tryControl(inp)) return true;
-      }
-    }
-  }
-
-  if (tryFillByFormilyI18n(keys, val)) return true;
-  if (tryFillByAriaPlaceholder(keys, val)) return true;
-  if (tryFillByAncestorRow(keys, val)) return true;
-  return false;
-}
-
-/** React 常见：题面在 aria-label / placeholder / aria-labelledby */
-function tryFillByAriaPlaceholder(keys: string[], val: string): boolean {
-  const sorted = [...keys].filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!sorted.length) return false;
-
-  let hit: HTMLInputElement | HTMLTextAreaElement | null = null;
-
-  const tryInp = (inp: HTMLInputElement | HTMLTextAreaElement) => {
-    if (isFillMarked(inp)) return;
-    const t = (inp.type || "text").toLowerCase();
-    if (
-      inp instanceof HTMLInputElement &&
-      ["hidden", "file", "button", "submit", "reset", "image", "radio", "checkbox"].includes(
-        t
-      )
-    )
-      return;
-
-    const hay = [
-      inp.getAttribute("aria-label"),
-      inp.getAttribute("placeholder"),
-      inp.getAttribute("title"),
-      inp.getAttribute("name"),
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    // 伪下拉（美团 mtd-select 等）的 input 是搜索/过滤框：占位符常就是题面
-    // （如「学院名称」），直接写字不会提交选项，只会留下假成功
-    if (
-      inp.closest(COMBOBOX_SHELL_SEL) ||
-      inp.getAttribute("role") === "combobox" ||
-      inp.getAttribute("aria-haspopup") === "listbox"
-    )
-      return;
-
-    for (const k of sorted) {
-      if (hay.includes(k)) {
-        hit = inp;
-        return;
-      }
-    }
-
-    const lb = inp.getAttribute("aria-labelledby");
-    if (lb?.trim()) {
-      const rn = inp.getRootNode();
-      const parts = lb
-        .split(/\s+/)
-        .map((id) => {
-          if (rn instanceof ShadowRoot || rn instanceof Document) {
-            return rn.getElementById(id)?.textContent ?? "";
-          }
-          return document.getElementById(id)?.textContent ?? "";
-        })
-        .join(" ");
-      for (const k of sorted) {
-        if (parts.includes(k)) {
-          hit = inp;
-          return;
-        }
-      }
-    }
-  };
-
-  forEachDeepInput((n) => {
-    if (hit) return;
-    if (n instanceof HTMLSelectElement) return;
-    tryInp(n as HTMLInputElement | HTMLTextAreaElement);
-  });
-
-  if (!hit) return false;
-  setInputValue(hit, val);
-  markFilled(hit);
-  return true;
-}
-
-/**
- * 在祖先节点文案中包含题面（如「姓名」）的块里选「最短」文案块对应的 input，
- * 降低误匹配；配合 FILL_MARK 避免同一次流水线重复写同一框。
- */
-function tryFillByAncestorRow(keys: string[], val: string): boolean {
-  const sorted = [...keys].filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!sorted.length) return false;
-
-  type Cand = {
-    el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-    score: number;
-  };
-  const cands: Cand[] = [];
-
-  forEachDeepInput((inp) => {
-    if (isFillMarked(inp)) return;
-    if (inp instanceof HTMLInputElement) {
-      const t = (inp.type || "text").toLowerCase();
-      if (
-        ["hidden", "file", "button", "submit", "reset", "image", "radio", "checkbox"].includes(
-          t
-        )
-      )
-        return;
-      // 同上：伪下拉过滤框不兜底直写
-      if (
-        inp.closest(COMBOBOX_SHELL_SEL) ||
-        inp.getAttribute("role") === "combobox" ||
-        inp.getAttribute("aria-haspopup") === "listbox"
-      )
-        return;
-    }
-
-    const fyHost = inp.closest("[data-form-field-id]");
-    if (fyHost) {
-      const primary = pickPrimaryWritableControl(fyHost);
-      if (primary && inp !== primary) return;
-    }
-
-    let scope: Element | null = inp;
-    for (let d = 0; d < 12 && scope; d++) {
-      const text = scope.textContent?.replace(/\s+/g, " ").trim() ?? "";
-      if (text.length < 2 || text.length > 320) {
-        scope = scope.parentElement;
-        continue;
-      }
-      for (const k of sorted) {
-        if (k && text.includes(k)) {
-          cands.push({ el: inp, score: text.length });
-          return;
-        }
-      }
-      scope = scope.parentElement;
-    }
-  });
-
-  if (!cands.length) return false;
-  cands.sort((a, b) => a.score - b.score);
-  const best = cands[0]!.el;
-  if (best instanceof HTMLSelectElement) {
-    if (!setSelectValue(best, val)) return false;
-  } else {
-    setInputValue(best, val);
-  }
-  markFilled(best);
-  return true;
-}
-
-/** 复合子项写入顺序：先左侧区号/类型，再右侧文本（与常见 DOM 与阅读顺序一致） */
 const SUB_TARGET_ROLE_ORDER: Record<string, number> = {
   dial_code: 1,
   id_type: 1,
@@ -849,25 +531,25 @@ export function sortAssignmentsByOrder(
   const geographic = ordered.filter((a) => geographicRank(a) != null);
   geographic.sort((a, b) => geographicRank(a)! - geographicRank(b)!);
   let index = 0;
-  return ordered.map((a) => geographicRank(a) == null ? a : geographic[index++]!);
+  const result = ordered.map((a) => geographicRank(a) == null ? a : geographic[index++]!);
+  const types = result.filter(a => !a.subAssignments?.length && documentRole(a) === "type");
+  const numbers = result.filter(a => !a.subAssignments?.length && documentRole(a) === "number");
+  if (types.length === 1 && numbers.length === 1) {
+    const typeAt = result.indexOf(types[0]!);
+    const numberAt = result.indexOf(numbers[0]!);
+    if (numberAt < typeAt) {
+      result.splice(numberAt, 1);
+      result.splice(typeAt, 0, numbers[0]!);
+    }
+  }
+  return result;
 }
 
 /** 单条写入（不含 subAssignments / combobox 特判）；true 表示已写入 */
 export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
   const val = a.value ?? "";
-  if (!a.selector?.trim()) {
-    return tryFillByLabelText(a.labelText, val);
-  }
-
-  let matched: Element | null = null;
-  try {
-    matched = resolveAssignmentTarget(a);
-  } catch {
-    return tryFillByLabelText(a.labelText, val);
-  }
-  if (!matched) {
-    return tryFillByLabelText(a.labelText, val);
-  }
+  const matched = resolveAssignmentTarget(a);
+  if (!matched) return false;
 
   const ctrl = resolveNativeFillElement(matched);
 
@@ -889,10 +571,10 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
   }
 
   if (ctrl) {
-    if (isFillMarked(ctrl)) {
-      return tryFillByLabelText(a.labelText, val);
-    }
+    if (ctrl.disabled) return false;
     if (ctrl instanceof HTMLTextAreaElement) {
+      if (ctrl.readOnly) return false;
+      if (isFillMarked(ctrl) && ctrl.value.trim()) return controlShowsExpected(ctrl, val);
       setInputValue(ctrl, val);
       markFilled(ctrl);
       return true;
@@ -902,7 +584,7 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
         ? setSelectMultipleValue(ctrl, splitMultiValue(val))
         : setSelectValue(ctrl, val);
       // 未匹配到 option 不报成功（反馈据此报 option_not_found）
-      if (!selOk) return tryFillByLabelText(a.labelText, val);
+      if (!selOk) return false;
       markFilled(ctrl);
       return true;
     }
@@ -960,23 +642,21 @@ export function applyOneAssignmentCore(a: PluginFieldAssignmentDto): boolean {
           markFilled(ctrl);
           return true;
         }
-        if (tryFillByLabelText(a.labelText, val)) return true;
         return false;
       }
+      if (ctrl.readOnly || /^(hidden|file|button|submit|reset|image)$/.test(type)) return false;
+      if (isFillMarked(ctrl) && ctrl.value.trim()) return controlShowsExpected(ctrl, val);
       setInputValue(ctrl, val);
       markFilled(ctrl);
       return true;
     }
   }
 
-  if (tryContentEditable(matched, val)) return true;
-  if (matched.parentElement && tryContentEditable(matched.parentElement, val))
-    return true;
-
-  return tryFillByLabelText(a.labelText, val);
+  return tryContentEditable(matched, val);
 }
 
 const TYPEAHEAD_OPTION_SEL = [
+  ".aui-option, .aui-select-dropdown__item",
   '[role="option"]',
   '[role="menuitemradio"]',
   '[role="menuitemcheckbox"]',
@@ -1014,12 +694,7 @@ const CASCADER_SHELL_SEL =
   '.el-cascader, .ant-cascader, .semi-cascader, .arco-cascader, .n-cascader, .t-cascader, .mtd-cascader, [class*="cascader"], [class*="Cascader"]';
 
 function resolveAssignmentTarget(a: PluginFieldAssignmentDto): Element | null {
-  return resolveVisibleFieldElement(
-    a.selector,
-    a.labelText,
-    a.compoundSegment,
-    a.clientFieldKey
-  );
+  return resolveVisibleFieldElement(a.selector);
 }
 
 function inferInteractionModeFromElement(el: Element): string | null {
@@ -1427,9 +1102,8 @@ function findDatePanel(): HTMLElement | null {
       for (const p of panels) {
         if (!(p instanceof HTMLElement)) continue;
         const st = window.getComputedStyle(p);
-        if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0) {
-          return p;
-        }
+        if (st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) !== 0 &&
+            p.getClientRects().length && p.getBoundingClientRect().height > 0) return p;
       }
     } catch { /* ignore */ }
     for (const el of r.querySelectorAll("*")) {
@@ -1441,6 +1115,48 @@ function findDatePanel(): HTMLElement | null {
     return null;
   };
   return walkFind(document);
+}
+
+// 记录本控件实际打开过的面板精度。失焦后弹层可能卸载，最终核对仍用同一精度。
+const monthInputs = new WeakSet<HTMLInputElement>();
+
+function visibleAntMonthPanels(panel: HTMLElement): HTMLElement[] {
+  const selector = ".ant-picker-month-panel";
+  const nodes = panel.matches(selector) ? [panel] : Array.from(panel.querySelectorAll<HTMLElement>(selector));
+  return nodes.filter(node => node.getBoundingClientRect().height > 0 && isRoughlyVisible(node));
+}
+
+async function pickAntMonth(panel: HTMLElement, year: number, month: number): Promise<boolean> {
+  const panels = () => visibleAntMonthPanels(panel);
+  const yearOf = (p: HTMLElement) => Number(p.querySelector(".ant-picker-header-view")?.textContent?.match(/\b\d{4}\b/)?.[0]);
+  const seen = new Set<number>();
+  while (seen.size < 65) {
+    const visible = panels();
+    const target = visible.find(p => yearOf(p) === year);
+    if (target) {
+      const title = year + "-" + String(month).padStart(2, "0");
+      const cells = Array.from(target.querySelectorAll<HTMLElement>("td.ant-picker-cell:not(.ant-picker-cell-disabled)"));
+      const cell = cells.find(c => c.title === title) ?? cells.find(c =>
+        /^\d{1,2}月$/.test(c.textContent?.trim() ?? "") && parseInt(c.textContent!, 10) === month);
+      if (!cell || cell.getAttribute("aria-disabled") === "true") return false;
+      await humanClick(cell.querySelector<HTMLElement>(".ant-picker-cell-inner") ?? cell);
+      return true;
+    }
+    // 区间可能有两个面板且仅外侧箭头可见。
+    const direction = year < yearOf(visible[0] ?? panel) ? "prev" : "next";
+    const current = direction === "prev" ? visible[0] : visible[visible.length - 1];
+    if (!current) return false;
+    const previous = yearOf(current);
+    if (!previous || seen.has(previous)) return false;
+    seen.add(previous);
+    const arrow = current.querySelector<HTMLButtonElement>(".ant-picker-header-super-" + direction + "-btn");
+    if (!arrow || arrow.disabled || !isRoughlyVisible(arrow)) return false;
+    await humanClick(arrow);
+    if (!await waitForCondition(() => panels().some(p => yearOf(p) === year) ||
+        (direction === "prev" ? yearOf(panels()[0] ?? panel) < previous :
+          yearOf(panels().slice(-1)[0] ?? panel) > previous), { stableMs: 30, pollMs: 50, timeoutMs: 600 })) return false;
+  }
+  return false;
 }
 
 function parsePanelYearMonth(panel: HTMLElement): { year: number; month: number } | null {
@@ -1470,9 +1186,13 @@ async function navigateDatePanelTo(
 ): Promise<boolean> {
   const maxSteps = 60;
   let steps = 0;
+  const visited = new Set<string>();
   while (steps < maxSteps) {
     const cur = parsePanelYearMonth(panel);
     if (!cur) return false;
+    const key = cur.year + "-" + cur.month;
+    if (visited.has(key)) return false;
+    visited.add(key);
     if (cur.year === targetYear && cur.month === targetMonth) return true;
 
     const diff = (targetYear - cur.year) * 12 + (targetMonth - cur.month);
@@ -1481,7 +1201,11 @@ async function navigateDatePanelTo(
     const btnSel = diff > 0 ? DATE_NEXT_BTN_SEL : DATE_PREV_BTN_SEL;
     let btn: HTMLElement | null = null;
     try {
-      const found = panel.querySelector(btnSel);
+      const ant = panel.querySelector(".ant-picker-date-panel");
+      const found = ant
+        ? ant.querySelector(".ant-picker-header-" + (cur.year !== targetYear ? "super-" : "") +
+            (diff > 0 ? "next" : "prev") + "-btn")
+        : panel.querySelector(btnSel);
       if (found instanceof HTMLElement) btn = found;
     } catch { /* ignore */ }
     if (!btn) {
@@ -1511,7 +1235,7 @@ async function navigateDatePanelTo(
 
 function parseIsoLikeDate(raw: string): { y: number; m: number; d: number } | null {
   const s = raw.trim();
-  const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?=$|[T\s])/);
   if (!m) return null;
   const y = Number(m[1]);
   const mo = Number(m[2]);
@@ -1526,13 +1250,8 @@ function formatDateParts(p: { y: number; m: number; d: number }, sep: string): s
 }
 
 function inputValueLooksLikeDate(el: HTMLInputElement, parts: { y: number; m: number; d: number }): boolean {
-  const cur = (el.value || "").trim();
-  if (!cur) return false;
-  return (
-    cur.includes(String(parts.y)) &&
-    (cur.includes(String(parts.m)) || cur.includes(String(parts.m).padStart(2, "0"))) &&
-    (cur.includes(String(parts.d)) || cur.includes(String(parts.d).padStart(2, "0")))
-  );
+  const current = parseIsoLikeDate(el.value);
+  return current?.y === parts.y && current.m === parts.m && current.d === parts.d;
 }
 
 function isYearMonthOnly(val: string): boolean {
@@ -1541,38 +1260,22 @@ function isYearMonthOnly(val: string): boolean {
 
 function parseYearMonth(val: string): { y: number; m: number } | null {
   const s = val.trim();
-  const mt = s.match(/^(\d{4})[-/.年](\d{1,2})/);
+  const mt = s.match(/^(\d{4})[-/.年](\d{1,2})(?=$|[-/.月])/);
   if (!mt) return null;
   return { y: Number(mt[1]), m: Number(mt[2]) };
 }
 
 async function tryClickConfirmButton(): Promise<void> {
   await sleep(100);
-  const walkConfirm = (r: Document | ShadowRoot): HTMLElement | null => {
-    try {
-      const btns = r.querySelectorAll("button");
-      for (const btn of btns) {
-        if (!(btn instanceof HTMLElement)) continue;
-        const t = (btn.textContent || "").trim();
-        if (t === "确定" || t === "确认" || t === "OK" || t === "ok") {
-          const st = window.getComputedStyle(btn);
-          if (st.display !== "none" && st.visibility !== "hidden") return btn;
-        }
-      }
-      const sel = r.querySelector(DATE_CONFIRM_BTN_SEL);
-      if (sel instanceof HTMLElement) return sel;
-    } catch { /* ignore */ }
-    for (const el of r.querySelectorAll("*")) {
-      if (el instanceof HTMLElement && el.shadowRoot) {
-        const f = walkConfirm(el.shadowRoot);
-        if (f) return f;
-      }
-    }
-    return null;
-  };
-  const confirmBtn = walkConfirm(document);
-  if (confirmBtn) {
-    await humanClick(confirmBtn);
+  const panel = findDatePanel();
+  if (!panel) return;
+  const button = Array.from(panel.querySelectorAll("button, " + DATE_CONFIRM_BTN_SEL)).find(
+    (node): node is HTMLElement =>
+      node instanceof HTMLElement && isRoughlyVisible(node) &&
+      (node.matches(DATE_CONFIRM_BTN_SEL) || /^(确定|确认|ok)$/i.test(node.textContent?.trim() ?? ""))
+  );
+  if (button) {
+    await humanClick(button);
     await sleep(150);
   }
 }
@@ -1590,16 +1293,20 @@ function isDayCellInView(cell: HTMLElement): boolean {
   return true;
 }
 
+// Meituan employment endpoints commit a readonly YYYY/MM display. The plan may
+// carry YYYY-MM-DD; compare months only for these confirmed month-only controls.
+function isMtdWorkMonth(ctrl: HTMLInputElement): boolean {
+  return ctrl.readOnly && /^\d{4}[-/]\d{1,2}$/.test(ctrl.value.trim()) &&
+    !!ctrl.closest(".mtd-date-picker") &&
+    !!ctrl.closest(".work_experience_edit .form_item_start_date, .work_experience_edit .form_item_end_date");
+}
+
 function inputValueLooksLikeYearMonth(
   el: HTMLInputElement,
   ym: { y: number; m: number }
 ): boolean {
-  const cur = (el.value || "").trim();
-  if (!cur) return false;
-  return (
-    cur.includes(String(ym.y)) &&
-    (cur.includes(String(ym.m)) || cur.includes(String(ym.m).padStart(2, "0")))
-  );
+  const current = parseYearMonth(el.value);
+  return current?.y === ym.y && current.m === ym.m;
 }
 
 /** 在面板里点「日」格；verify 用于多日历时同号日格逐个点试，命中即停 */
@@ -1753,21 +1460,22 @@ async function tryCompleteDateRangePeer(
     // 另一半必须解析到同一壳内的那个输入框，防止跨行误配
     const peer = dateRangePeers.find((p) => {
       if (p.role !== peerRole) return false;
-      const el = resolveVisibleFieldElement(p.selector, p.labelText, p.role, p.clientFieldKey);
+      const el = resolveVisibleFieldElement(p.selector);
       const peerCtrl = el ? resolveNativeFillElement(el) : null;
       return peerCtrl === other;
     });
     if (!peer) return;
 
     const peerVal = peer.value.trim();
-    const pParts = parseIsoLikeDate(peerVal);
+    const antMonth = visibleAntMonthPanels(panel).length > 0;
+    const pParts = antMonth ? null : parseIsoLikeDate(peerVal);
     const pYm = pParts ? null : parseYearMonth(peerVal);
     const nav = pParts ? { y: pParts.y, m: pParts.m } : pYm;
     if (!nav) return;
-    if (!(await navigateDatePanelTo(panel, nav.y, nav.m))) return;
-    const clicked = pParts
-      ? await clickDayCellInPanel(panel, pParts.d)
-      : await clickMonthCellInPanel(panel, nav.m);
+    if (!antMonth && !(await navigateDatePanelTo(panel, nav.y, nav.m))) return;
+    const clicked = antMonth ? await pickAntMonth(panel, nav.y, nav.m) :
+      pParts ? await clickDayCellInPanel(panel, pParts.d) : await clickMonthCellInPanel(panel, nav.m);
+    if (antMonth && clicked) monthInputs.add(other);
     if (!clicked) return;
     await tryClickConfirmButton();
     await sleep(150);
@@ -1859,7 +1567,7 @@ async function applyUdMonthRangePicker(
   const peerRole = myRole === "date_end" ? "date_start" : "date_end";
   const peer = dateRangePeers.find((p) => {
     if (p.role !== peerRole) return false;
-    const el = resolveVisibleFieldElement(p.selector, p.labelText, p.role, p.clientFieldKey);
+    const el = resolveVisibleFieldElement(p.selector);
     const peerCtrl = el ? resolveNativeFillElement(el) : null;
     return peerCtrl instanceof HTMLInputElement && inputs.includes(peerCtrl);
   });
@@ -1944,27 +1652,6 @@ async function applyUdMonthRangePicker(
   }
   console.log(`[sa-dd] ud range done ${a.labelText} ownOk=${ownOk} startVal=${startInput.value} endVal=${endInput ? endInput.value : "-"}`);
   return ownOk;
-}
-
-/**
- * 重解析出的输入框是否是区间壳里正确的那一半：
- * date_start 必须是壳内第一个输入框，date_end 必须是最后一个，
- * 防止二次解析把开始值写进结束框（或反之）。
- */
-function dateHalfMatchesRole(
-  input: HTMLInputElement,
-  role: "date_start" | "date_end" | null
-): boolean {
-  if (!role) return true;
-  const shell =
-    input.closest(".throne-biz-date-range-picker-wrapper") ??
-    input.closest(DATE_PICKER_HOST_SEL);
-  if (!shell) return true;
-  const inputs = Array.from(shell.querySelectorAll("input")).filter(
-    (i): i is HTMLInputElement => i instanceof HTMLInputElement
-  );
-  if (inputs.length < 2 || !inputs.includes(input)) return true;
-  return role === "date_start" ? inputs[0] === input : inputs[inputs.length - 1] === input;
 }
 
 /**
@@ -2108,44 +1795,23 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     console.log(`[sa-dd] date target miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
     return false;
   }
-  let ctrl = resolveNativeFillElement(matched);
+  const ctrl = resolveNativeFillElement(matched);
   if (!(ctrl instanceof HTMLInputElement)) {
     console.log(`[sa-dd] date ctrl miss ${a.labelText}=${val} role=${a.targetRole || "-"}`);
     return false;
+  }
+  if (isMtdWorkMonth(ctrl) && ym && inputValueLooksLikeYearMonth(ctrl, ym) && !fieldRowHasError(ctrl)) return true;
+  if (monthInputs.has(ctrl) && ym) {
+    parts = null;
+    ymOnly = true;
   }
   if (isFillMarked(ctrl)) {
     // 区间配对流程可能已把本半区一并提交：值符合即视为成功，
     // 避免重复开面板，也避免另一半自己的 step 误报失败
     if (parts && inputValueLooksLikeDate(ctrl, parts)) return true;
-    if (ym && inputValueLooksLikeYearMonth(ctrl, ym)) return true;
-    if (!parts && !ym) return false;
-    // 标记在但值不符：解析漂移（选择器瞬态失效后标签兜底落到上一张卡片
-    // 已填好的同名字段）或上一轮填入失败留下的空值标记（ud 失焦还原）。
-    const curV = (ctrl.value || "").trim();
-    console.log(
-      `[sa-dd] date marked-mismatch ${a.labelText}=${val} role=${a.targetRole || "-"} cur=${curV || "(空)"} → 排除已填控件重解析`
-    );
-    const rematched = resolveVisibleFieldElement(
-      a.selector,
-      a.labelText,
-      a.compoundSegment,
-      a.clientFieldKey,
-      { skipFilledControls: true }
-    );
-    const alt = rematched ? resolveNativeFillElement(rematched) : null;
-    if (
-      alt instanceof HTMLInputElement &&
-      alt !== ctrl &&
-      !isFillMarked(alt) &&
-      dateHalfMatchesRole(alt, dateRoleOf(a))
-    ) {
-      ctrl = alt;
-    } else if (!curV) {
-      // 空值标记 = 失败残留，放行重试本控件
-      ctrl.removeAttribute(FILL_MARK);
-    } else {
-      return false;
-    }
+    if (!parts && ym && inputValueLooksLikeYearMonth(ctrl, ym)) return true;
+    if (ctrl.value.trim()) return false;
+    ctrl.removeAttribute(FILL_MARK);
   }
 
   // Moka month-range-select：年/月各是可过滤下拉（无日历面板），走专用写回
@@ -2176,58 +1842,47 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     }
   } catch { /* ignore */ }
 
-  // Phase 1: Try direct text input (removing readonly temporarily if needed)
-  const wasReadonly = ctrl.readOnly;
-  if (wasReadonly) {
-    try { ctrl.readOnly = false; } catch { /* ignore */ }
-  }
-  try { ctrl.focus({ preventScroll: true }); } catch { /* ignore */ }
-
-  if (parts) {
-    const candidates = [
-      formatDateParts(parts, "-"),
-      formatDateParts(parts, "/"),
-      formatDateParts(parts, "."),
-      `${parts.y}年${parts.m}月${parts.d}日`,
-    ];
-    for (const text of candidates) {
-      setInputValue(ctrl, text);
-      await sleep(140);
-      if (inputValueLooksLikeDate(ctrl, parts)) {
+  // Ant 的输入文本可能在下一次渲染时被清空，走组件的面板提交。
+  if (!ctrl.closest(".ant-picker")) {
+    const wasReadonly = ctrl.readOnly;
+    const matchesDate = () =>
+      parts ? inputValueLooksLikeDate(ctrl, parts) : !!ym && inputValueLooksLikeYearMonth(ctrl, ym);
+    const candidates = parts
+      ? [
+          formatDateParts(parts, "-"),
+          formatDateParts(parts, "/"),
+          formatDateParts(parts, "."),
+          parts.y + "年" + parts.m + "月" + parts.d + "日",
+        ]
+      : ym
+        ? [
+            ym.y + "-" + String(ym.m).padStart(2, "0"),
+            ym.y + "/" + String(ym.m).padStart(2, "0"),
+            ym.y + "年" + ym.m + "月",
+          ]
+        : [];
+    try {
+      if (wasReadonly) ctrl.readOnly = false;
+      ctrl.focus({ preventScroll: true });
+      for (const text of candidates) {
+        setInputValue(ctrl, text);
+        await sleep(140);
+        if (!matchesDate()) continue;
         pressKeyOn(ctrl, "Enter", "Enter");
-        try { ctrl.blur(); } catch { /* ignore */ }
-        if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
+        ctrl.blur();
         await sleep(120);
         await tryClickConfirmButton();
-        markFilled(ctrl);
         dismissDateOverlay();
-        if (await waitForFieldCommitted(ctrl, val, 2200)) return true;
-        return inputValueLooksLikeDate(ctrl, parts);
+        if (ctrl.isConnected && matchesDate() && !fieldRowHasError(ctrl)) {
+          markFilled(ctrl);
+          return true;
+        }
+        break;
       }
-    }
-  } else if (ym) {
-    const ymCandidates = [
-      `${ym.y}-${String(ym.m).padStart(2, "0")}`,
-      `${ym.y}/${String(ym.m).padStart(2, "0")}`,
-      `${ym.y}年${ym.m}月`,
-    ];
-    for (const text of ymCandidates) {
-      setInputValue(ctrl, text);
-      await sleep(140);
-      const curVal = (ctrl.value || "").trim();
-      if (curVal.includes(String(ym.y)) && curVal.includes(String(ym.m))) {
-        pressKeyOn(ctrl, "Enter", "Enter");
-        try { ctrl.blur(); } catch { /* ignore */ }
-        if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
-        await sleep(120);
-        await tryClickConfirmButton();
-        markFilled(ctrl);
-        dismissDateOverlay();
-        return true;
-      }
+    } finally {
+      if (wasReadonly) ctrl.readOnly = true;
     }
   }
-  if (wasReadonly) { try { ctrl.readOnly = true; } catch { /* ignore */ } }
 
   // Phase 2: Open date panel and navigate + click
   // 先点解析到的目标输入框本身：区间选择器（起止时间）的面板绑定在获得焦点的
@@ -2249,12 +1904,30 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
     return false;
   }
 
+  if (ym && ctrl.closest(".ant-picker") && visibleAntMonthPanels(panel).length) {
+    const target = ym;
+    if (await pickAntMonth(panel, target.y, target.m)) {
+      monthInputs.add(ctrl);
+      await tryClickConfirmButton();
+      await tryCompleteDateRangePeer(ctrl, dateRoleOf(a));
+      dismissDateOverlay();
+      return markCommittedDate(a, live => {
+        if (!inputValueLooksLikeYearMonth(live, target)) return false;
+        monthInputs.add(live);
+        return true;
+      });
+    }
+    dismissDateOverlay();
+    return false;
+  }
+
   // 美团 mtd 月历：年步进 + 月份格，须走专用路径（通用月导航在它身上不收敛）
   const mtdCal = findMtdMonthCalendar(panel);
   if (mtdCal && (ym || parts)) {
     const target = ym ?? { y: parts!.y, m: parts!.m };
     const ok = await applyMtdMonthCalendar(mtdCal, ctrl, target);
     if (ok) {
+      monthInputs.add(ctrl);
       markFilled(ctrl);
       dismissDateOverlay();
       return true;
@@ -2279,26 +1952,37 @@ async function applyDatePickerAssignment(a: PluginFieldAssignmentDto): Promise<b
       inputValueLooksLikeDate(ctrl, p)
     );
     if (clicked && inputValueLooksLikeDate(ctrl, p)) {
-      markFilled(ctrl);
-      // 区间面板仍半选开着且另一半为空：按批次登记的另一半值补点，同一会话提交整个区间
+      // 区间面板仍半选开着且另一半为空时，在同一会话补点另一端。
       await tryCompleteDateRangePeer(ctrl, dateRoleOf(a));
       dismissDateOverlay();
-      if (await waitForFieldCommitted(ctrl, val, 2200)) return true;
-      return inputValueLooksLikeDate(ctrl, p);
+      return markCommittedDate(a, (live) => inputValueLooksLikeDate(live, p));
     }
   } else if (ymOnly && ym) {
     // Year-month only: click the month cell
     if (await clickMonthCellInPanel(panel, ym.m)) {
       await tryClickConfirmButton();
-      markFilled(ctrl);
       await tryCompleteDateRangePeer(ctrl, dateRoleOf(a));
       dismissDateOverlay();
-      return true;
+      const target = ym;
+      return markCommittedDate(a, (live) => inputValueLooksLikeYearMonth(live, target));
     }
   }
 
   dismissDateOverlay();
   return false;
+}
+
+async function markCommittedDate(
+  a: PluginFieldAssignmentDto,
+  matches: (ctrl: HTMLInputElement) => boolean
+): Promise<boolean> {
+  const check = () => {
+    const live = resolveNativeFillElement(resolveAssignmentTarget(a));
+    if (!(live instanceof HTMLInputElement) || fieldRowHasError(live) || !matches(live)) return false;
+    markFilled(live);
+    return true;
+  };
+  return check() || await waitForCondition(check, { timeoutMs: 600 });
 }
 
 function dismissDateOverlay(): void {
@@ -2353,6 +2037,7 @@ function fieldRowOf(el: Element): HTMLElement | null {
 }
 
 function fieldRowHasError(el: Element): boolean {
+  if (el.matches("[aria-invalid=true]") || el.closest(".mtd-form-item-has-error")) return true;
   const row = fieldRowOf(el);
   if (!row) return false;
   if (
@@ -2369,10 +2054,7 @@ function controlShowsExpected(
   ctrl: HTMLInputElement | HTMLTextAreaElement,
   expected: string
 ): boolean {
-  const cur = normLabelText(ctrl.value || "");
-  const exp = normLabelText(expected);
-  if (!exp) return cur.length > 0;
-  return cur === exp || cur.includes(exp) || exp.includes(cur);
+  return ctrl.isConnected && ctrl.value.trim() === expected.trim();
 }
 
 async function waitForFieldCommitted(
@@ -2408,32 +2090,44 @@ function mtdSelectCommittedText(ctrl: HTMLInputElement): string | null {
   return normLabelText(label.textContent || "");
 }
 
+const SELECTED_COMBOBOX_ITEM_SEL = [
+  ".ant-select-selection-item",
+  ".semi-select-selection-text",
+  ".arco-select-view-value",
+  ".el-select__selected-item",
+  ".n-base-selection-label",
+  ".ud__select__selector__selectItem",
+  '[class*="sd-Input-display-value"]',
+  '[class*="selection-item"]',
+  '[class*="select-view-value"]',
+  '[class*="selected-item"]',
+].join(",");
+
+function dropdownHost(ctrl: HTMLInputElement): Element | null {
+  return ctrl.parentElement?.closest(COMBOBOX_SHELL_SEL) ?? ctrl.closest(COMBOBOX_SHELL_SEL);
+}
+
 function comboboxCommittedText(ctrl: HTMLInputElement): string {
   const mtd = mtdSelectCommittedText(ctrl);
   if (mtd !== null) return mtd;
-  const host = ctrl.closest(COMBOBOX_SHELL_SEL);
-  if (host instanceof HTMLElement) {
-    // 有外壳时只信外壳文案（选中项标签/tag），不信 input.value——
-    // 可搜索下拉的 input.value 是「正在搜索的查询文本」（如城市树选里键入的
-    // 「深圳」），若计入会让「只搜到但没点中」被误判为已提交（假阳性 filled）。
-    const parts: string[] = [];
-    const selNode = host.querySelector(
-      '.ant-select-selection-item, .semi-select-selection-text, .arco-select-view-value, .el-select__selected-item, .n-base-selection-label, .mtd-select-selection, [class*="selection-item"], [class*="select-view-value"], [class*="selected-item"]'
-    );
-    if (selNode?.textContent) parts.push(selNode.textContent);
-    parts.push(host.textContent || "");
-    return parts.join(" ").replace(/\s+/g, " ").trim();
-  }
-  return (ctrl.value || "").replace(/\s+/g, " ").trim();
+  const host = dropdownHost(ctrl);
+  if (!host) return normLabelText(ctrl.value || "");
+  const selected = Array.from(host.querySelectorAll(SELECTED_COMBOBOX_ITEM_SEL))
+    .map((node) => normLabelText(node.textContent || ""))
+    .filter(Boolean);
+  if (selected.length) return Array.from(new Set(selected)).join(" ");
+  if (host.matches('.ant-select, .ud__select, [class*="sd-Select-container"]')) return "";
+  return normLabelText(host.textContent || "");
 }
 
-function dropdownShowsExpected(ctrl: HTMLInputElement, expected: string): boolean {
-  // mtd 外壳：input.value 是过滤文本不算落值，直接走 label 校验。
-  // 推广到一切有下拉外壳的控件：可搜索下拉（含字节 ud 树选）的 input.value
-  // 同样是「搜索查询文本」，提交后外壳会把选中值渲染成标签文本——只信外壳文案，
-  // 避免「只搜没点中」被误判为已提交（假阳性 filled）。
-  const hasShell = !!ctrl.closest(COMBOBOX_SHELL_SEL);
-  if (!hasShell && mtdSelectCommittedText(ctrl) === null && controlShowsExpected(ctrl, expected)) return true;
+function dropdownShowsExpected(
+  ctrl: HTMLInputElement,
+  expected: string,
+  isWorkYears = false
+): boolean {
+  if (!ctrl.isConnected) return false;
+  const hasShell = !!dropdownHost(ctrl);
+  if (!hasShell && controlShowsExpected(ctrl, expected)) return true;
   // 字节 ud AutoComplete（如学校名称）：输入框是 ud__input（不在 select__selector
   // 里），选中值直接落在 input.value 上，外壳没有任何选中标签节点。但「只键入
   // 未点选」时 value 也等于目标文本，所以必须同时要求弹层已关闭（点选提交后
@@ -2456,11 +2150,20 @@ function dropdownShowsExpected(ctrl: HTMLInputElement, expected: string): boolea
   }
   const shown = normLabelText(comboboxCommittedText(ctrl));
   if (!shown) return false;
+  if (isWorkYears) {
+    const count = (value: string) => normLabelText(value).match(/^(\d+)\s*(?:年)?$/)?.[1];
+    const expectedCount = count(expected);
+    if (expectedCount) return count(shown) === expectedCount;
+  }
   for (const v of expandValueVariants(expected)) {
     if (!v) continue;
     if (shown === v) return true;
     // 2 字以上才允许包含匹配，避免单字（如「男」）误中占位/无关文案
-    if (v.length >= 2 && shown.includes(v)) return true;
+    if (
+      v.length >= 2 &&
+      !dropdownHost(ctrl)?.matches('.ant-select, .ud__select, .mtd-select, [class*="sd-Select-container"]') &&
+      shown.includes(v)
+    ) return true;
   }
   return false;
 }
@@ -2469,7 +2172,8 @@ async function waitForDropdownCommitted(
   ctrl: HTMLInputElement,
   expected: string,
   timeoutMs = 2800,
-  refresh?: () => HTMLInputElement | null
+  refresh?: () => HTMLInputElement | null,
+  isWorkYears = false
 ): Promise<boolean> {
   const start = Date.now();
   let c = ctrl;
@@ -2480,14 +2184,14 @@ async function waitForDropdownCommitted(
       const fresh = refresh();
       if (fresh) c = fresh;
     }
-    if (dropdownShowsExpected(c, expected) && !fieldRowHasError(c)) return true;
+    if (dropdownShowsExpected(c, expected, isWorkYears)) return true;
     await sleep(100);
   }
   if (!c.isConnected && refresh) {
     const fresh = refresh();
     if (fresh) c = fresh;
   }
-  return dropdownShowsExpected(c, expected) && !fieldRowHasError(c);
+  return dropdownShowsExpected(c, expected, isWorkYears);
 }
 
 function collectVisibleOptionsInContainer(container: Element): HTMLElement[] {
@@ -3134,7 +2838,7 @@ async function humanClick(el: HTMLElement): Promise<void> {
 }
 
 const DROPDOWN_POPUP_SEL =
-  '.ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, .mtd-select-popup, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"], [class*="select-popup"], [class*="sd-Dropdown-dropdown"]';
+  '.aui-select-dropdown, .ant-select-dropdown, .semi-select-option-list, .arco-select-popup, .arco-trigger-popup, .el-select-dropdown, .el-popper, .t-select__dropdown, .n-base-select-menu, .mtd-select-dropdown, .mtd-select-popup, [role="listbox"], [class*="select__dropdown"], [class*="select__popup"], [class*="select-popup"], [class*="sd-Dropdown-dropdown"]';
 
 function hasVisibleOptions(): boolean {
   return collectVisibleOptions().length > 0;
@@ -3491,7 +3195,7 @@ async function applyUdSingleSelectFast(
   const udSelected = (): boolean => {
     const inDd = pick.closest(".ud__select__dropdown") ?? dd;
     const items = Array.from(
-      (inDd ?? dd).querySelectorAll<HTMLElement>(".ud__select__list__item")
+      inDd?.querySelectorAll<HTMLElement>(".ud__select__list__item") ?? []
     );
     return items.some(
       (o) =>
@@ -3520,53 +3224,72 @@ async function applyUdSingleSelectFast(
  */
 async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boolean> {
   const val = (a.value ?? "").trim();
-  if (!val) return tryFillByLabelText(a.labelText, val);
-  if (!a.selector?.trim()) return tryFillByLabelText(a.labelText, val);
-
-  let matched: Element | null = null;
-  try {
-    matched = resolveAssignmentTarget(a);
-  } catch {
-    return tryFillByLabelText(a.labelText, val);
-  }
-  if (!matched) return tryFillByLabelText(a.labelText, val);
-
-  let ctrl = resolveNativeFillElement(matched);
-  if (!(ctrl instanceof HTMLInputElement)) {
+  if (!val) return false;
+  const matched = resolveAssignmentTarget(a);
+  if (!matched) return false;
+  const resolved = resolveNativeFillElement(matched);
+  if (!(resolved instanceof HTMLInputElement)) {
     return applyOneAssignmentCore({ ...a, interactionMode: null });
   }
-  if (isFillMarked(ctrl)) {
-    // mtd 外壳按提交态甄别：已提交且与目标一致 → 直接成功（幂等重跑）；
-    // 标记残留但选中态被清空（框架重渲染/早前误标记）→ 去标记重走下拉路径
-    if (mtdSelectCommittedText(ctrl) !== null) {
-      if (dropdownShowsExpected(ctrl, val)) return true;
-      ctrl.removeAttribute(FILL_MARK);
-    } else {
-      return tryFillByLabelText(a.labelText, val);
-    }
-  }
-  // 通用幂等短路：页面已有提交值且与目标一致（增量批次/重试/上次填入残留）→
-  // 直接标记成功返回，避免「已填对又清空重选」的无谓往返（ud 单选重试还会
-  // 打断已提交态）。注意须在打开任何弹层之前判断（ud 弹层开着时标签被遮蔽）。
-  if (!isFillMarked(ctrl) && dropdownShowsExpected(ctrl, val) && !fieldRowHasError(ctrl)) {
+  let ctrl = resolved;
+  const isWorkYears = a.clientFieldKey === "job.workYears" ||
+    /工作(?:年限|经验)/.test(a.labelText || "");
+
+  // 先读组件选中态，命中后直接收尾；校验类名可能仍是上一帧的状态。
+  if (documentRole(a) === "type" && sameDocumentType(selectedDocumentType(ctrl), val)) {
     markFilled(ctrl);
     return true;
   }
+  if (dropdownShowsExpected(ctrl, val, isWorkYears)) {
+    markFilled(ctrl);
+    return true;
+  }
+  if (isFillMarked(ctrl)) {
+    if (comboboxCommittedText(ctrl)) return false;
+    ctrl.removeAttribute(FILL_MARK);
+  }
 
-  let hostEl =
-    ctrl.closest(COMBOBOX_SHELL_SEL) ??
-    (matched instanceof HTMLElement ? matched.closest(COMBOBOX_SHELL_SEL) : null);
+  let hostEl = dropdownHost(ctrl);
 
   // 禁用控件不可写：已提交值与目标一致视为成功（幂等；美团手机区号固定 +86），
   // 否则快速失败 —— 继续走点击/键入只会空耗十几秒各轮重试
   if (ctrl.disabled || hostEl instanceof HTMLElement && hostEl.classList.contains("mtd-select-disabled")) {
-    if (dropdownShowsExpected(ctrl, val)) {
-      markFilled(ctrl);
-      return true;
-    }
     return false;
   }
 
+  const binaryFullTime = /^是否全日制[：:*＊\s]*$/.test(a.labelText?.trim() ?? "") && !!ctrl.closest(".mtd-select");
+  const booleanText = (s: string) => {
+    if (/^(是|1|统招全日制|普通全日制|全日制)$/.test(s)) return "是";
+    if (/^(否|0|统招非全日制|非全日制)$/.test(s)) return "否";
+    return null;
+  };
+  const matchesChoice = (shown: string) => binaryFullTime
+    ? !!booleanText(val) && booleanText(shown) === booleanText(val)
+    : sameDocumentType(shown, val);
+  if (binaryFullTime && matchesChoice(mtdSelectCommittedText(ctrl) ?? "")) {
+    markFilled(ctrl);
+    return true;
+  }
+  if ((documentRole(a) === "type" || binaryFullTime) && ctrl.closest(".mtd-select")) {
+    const shell = ctrl.closest<HTMLElement>(".mtd-select")!;
+    await openDropdownHost(shell, ctrl);
+    const option = () => collectVisibleOptions(ctrl).find(node =>
+      node.getBoundingClientRect().height > 0 && matchesChoice(optionText(node)));
+    try {
+      if (!await waitForCondition(() => !!option(), { timeoutMs: 1200 })) return false;
+      const chosen = option();
+      if (!chosen) return false;
+      await humanClick(chosen);
+      return await waitForCondition(() => {
+        const live = resolveNativeFillElement(resolveAssignmentTarget(a));
+        if (!(live instanceof HTMLInputElement) || !matchesChoice(selectedDocumentType(live))) return false;
+        markFilled(live);
+        return true;
+      }, { timeoutMs: 800 });
+    } finally {
+      forceCloseMtdSelectPopups();
+    }
+  }
   const mode = (a.interactionMode || "").toLowerCase();
   const fixedSelect =
     mode === "single_select" ||
@@ -3600,7 +3323,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     console.log(`[sa-dd] reresolve ${a.labelText}: ctrl/host detached, refreshed`);
     ctrl = fresh;
     hostEl =
-      ctrl.closest(COMBOBOX_SHELL_SEL) ??
+      dropdownHost(ctrl) ??
       (hostEl instanceof HTMLElement && hostEl.isConnected ? hostEl : null);
   };
 
@@ -3617,10 +3340,10 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
    * 后续增量批次整轮重跑）。非 mtd 控件行为不变。
    */
   const verifyCommitted = async (target: string, ms: number): Promise<boolean> => {
-    if (await waitForDropdownCommitted(ctrl, target, ms, refreshCtrl)) return true;
+    if (await waitForDropdownCommitted(ctrl, target, ms, refreshCtrl, isWorkYears)) return true;
     if (isMtdSelect) {
       forceCloseMtdSelectPopups();
-      return waitForDropdownCommitted(ctrl, target, 500, refreshCtrl);
+      return waitForDropdownCommitted(ctrl, target, 500, refreshCtrl, isWorkYears);
     }
     // 字节 ud select：点选即提交，但弹层开着时选中标签被搜索态遮蔽（外壳文案读空），
     // 直接判负会整轮误报并触发无谓重试（多选树重试点选还会把已选值切掉）。
@@ -3629,7 +3352,7 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
       pressKeyOn(ctrl, "Escape", "Escape");
       try { ctrl.blur(); } catch { /* ignore */ }
       await sleep(250);
-      return waitForDropdownCommitted(ctrl, target, 600, refreshCtrl);
+      return waitForDropdownCommitted(ctrl, target, 600, refreshCtrl, isWorkYears);
     }
     return false;
   };
@@ -4032,20 +3755,13 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     markFilled(ctrl);
     return true;
   }
-  if (!hostEl && controlShowsExpected(ctrl, val)) {
-    markFilled(ctrl);
-    return true;
-  }
-  // 失败：清掉残留搜索文本，且不打填充标记 —— 保留后续增量/终态批次的重试资格
-  setInputValue(ctrl, "");
-  // 延迟复核：mtd 等组件的落值可能滞后于各轮等待窗口（弹层关闭/失焦后才渲染
-  // 已选 label）。直接判负会误报错误描边，还丢幂等标记导致下批整轮重跑。
-  await sleep(1200);
-  if (dropdownShowsExpected(ctrl, val)) {
-    markFilled(ctrl);
-    return true;
-  }
   const liveEnd = refreshCtrl();
+  if (liveEnd && dropdownShowsExpected(liveEnd, val, isWorkYears)) {
+    markFilled(liveEnd);
+    return true;
+  }
+  // 搜索框残留只能用搜索事件清理，避免用表单 change 事件冲掉组件选中值。
+  if (liveEnd && !comboboxCommittedText(liveEnd)) typeInputSearchText(liveEnd, "");
   console.log(`[sa-dd] FAIL ${a.labelText}=${val} ctrlLive=${ctrl.isConnected} refresh=${!!liveEnd} shown=${(liveEnd ? comboboxCommittedText(liveEnd) : comboboxCommittedText(ctrl)).slice(0, 40)}`);
   return false;
 }
@@ -4074,7 +3790,7 @@ async function applyMultiSelectAssignment(a: PluginFieldAssignmentDto): Promise<
   } catch {
     matched = null;
   }
-  if (!matched) return tryFillByLabelText(a.labelText, val);
+  if (!matched) return false;
 
   const ctrl = resolveNativeFillElement(matched);
   if (ctrl instanceof HTMLSelectElement) {
@@ -4206,7 +3922,7 @@ async function applyCascaderAssignment(a: PluginFieldAssignmentDto): Promise<boo
   } catch {
     matched = null;
   }
-  if (!matched) return tryFillByLabelText(a.labelText, val);
+  if (!matched) return false;
 
   const ctrl = resolveNativeFillElement(matched);
   if (!(ctrl instanceof HTMLInputElement)) {
@@ -4309,6 +4025,53 @@ function isCascaderField(a: PluginFieldAssignmentDto, matched: Element | null): 
  * 含 subAssignments 时只写子项，不把主 value 写进主 selector；
  * combobox_typeahead 走 focus → 输入 → 候选项点击。
  */
+function uniqueOpenClassicPanel(selector: string): HTMLElement | undefined {
+  const visible = Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .filter(n => n.getBoundingClientRect().height > 0 && !n.className.includes("slide-up-leave"));
+  return visible.length === 1 ? visible[0] : undefined;
+}
+
+function dismissClassicPanel(): void {
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+}
+
+async function applyClassicCascade(input: HTMLInputElement, a: PluginFieldAssignmentDto): Promise<boolean> {
+  const shell = input.closest<HTMLElement>(".ant-cascader-picker");
+  const raw = a.value?.trim();
+  if (!shell || !raw) return false;
+  const label = shell.closest("[class*='fieldItem___']")?.querySelector("[class*='filedName___']")?.textContent ?? "";
+  const region = label.includes("籍贯");
+  const explicit = raw.split(/\s*(?:[/>＞]|\s+-\s+)\s*/).filter(Boolean);
+  const major = label.includes("专业类别") && raw === "计算机科学与技术" ? ["工学", "计算机相关类"] : explicit;
+  const cleanRegion = (s: string) => s.replace(/省|市|[\s/>＞-]/g, "");
+  let remaining = cleanRegion(raw);
+  const selected: string[] = [];
+  await humanClick(shell);
+  try {
+    for (let level = 0; level < 4; level++) {
+      const options = () => Array.from(uniqueOpenClassicPanel(".ant-cascader-menus")?.querySelectorAll("ul.ant-cascader-menu")[level]
+        ?.querySelectorAll<HTMLElement>("li[title]:not(.ant-cascader-menu-item-disabled)") ?? []);
+      if (!await waitForCondition(() => options().length > 0, { timeoutMs: 1200 })) return false;
+      const matches = options().filter(n => {
+        if (!region) return n.title === major[level];
+        const name = cleanRegion(n.title.split("-").pop()!);
+        return name && (remaining === name || (n.classList.contains("ant-cascader-menu-item-expand") && remaining.startsWith(name)));
+      });
+      if (matches.length !== 1) return false;
+      const option = matches[0]!;
+      const parent = option.classList.contains("ant-cascader-menu-item-expand");
+      if (!parent && !region && level !== major.length - 1) return false;
+      selected.push(option.title);
+      if (region) remaining = remaining.slice(cleanRegion(option.title.split("-").pop()!).length);
+      await humanClick(option);
+      if (!parent) return await waitForCondition(() =>
+        shell.querySelector(".ant-cascader-picker-label")?.textContent?.includes(selected[selected.length - 1]!) === true,
+        { timeoutMs: 650 });
+    }
+    return false;
+  } finally { if (uniqueOpenClassicPanel(".ant-cascader-menus")) dismissClassicPanel(); }
+}
+
 export async function applyOneAssignmentAsync(
   a: PluginFieldAssignmentDto
 ): Promise<boolean> {
@@ -4319,6 +4082,52 @@ export async function applyOneAssignmentAsync(
       educationCollegeSkipped = true;
     }
     return false;
+  }
+  const jd = resolveAssignmentTarget(a);
+  if (!a.subAssignments?.length && jd instanceof HTMLInputElement && jd.closest("[class*='fieldItem___']")) {
+    if (jd.matches(".ant-calendar-picker-input")) {
+      const parts = parseIsoLikeDate(a.value ?? "");
+      if (!parts || a.prefilledValue?.trim()) return false;
+      if (jd.value.trim()) return inputValueLooksLikeDate(jd, parts);
+      const panel = () => uniqueOpenClassicPanel(".ant-calendar-picker-container");
+      await humanClick(jd);
+      try {
+        if (!await waitForCondition(() => !!panel()?.querySelector(".ant-calendar-input"), { timeoutMs: 650 })) return false;
+        const input = panel()!.querySelector<HTMLInputElement>(".ant-calendar-input")!;
+        typeInputSearchText(input, formatDateParts(parts, "-"));
+        const cell = () => panel()?.querySelector<HTMLElement>(
+          `td[title="${parts.y}年${parts.m}月${parts.d}日"]:not(.ant-calendar-disabled-cell) .ant-calendar-date:not([aria-disabled='true'])`);
+        if (!await waitForCondition(() => !!cell(), { timeoutMs: 650 })) return false;
+        await humanClick(cell()!);
+        return await waitForCondition(() => inputValueLooksLikeDate(jd, parts), { timeoutMs: 650 });
+      } finally { if (panel()) dismissClassicPanel(); }
+    }
+    if (jd.matches(".ant-cascader-input") && !isPrefilledSkip(a)) {
+      return applyClassicCascade(jd, a);
+    }
+  }
+  if (!a.subAssignments?.length && jd instanceof HTMLElement && jd.matches(".ant-select-selection[role='combobox']") &&
+      jd.closest("[class*='fieldItem___']")) {
+    const raw = a.value?.trim();
+    const label = jd.closest("[class*='fieldItem___']")?.querySelector("[class*='filedName___']")?.textContent ?? "";
+    const wanted = label.includes("学习形式") && raw === "统招全日制" ? "全日制" : raw;
+    const selected = () => jd.querySelector(".ant-select-selection-selected-value")?.textContent?.trim();
+    if (!wanted || a.prefilledValue?.trim() || selected()) return false;
+    await humanClick(jd);
+    const search = jd.querySelector("input");
+    if (search && search.getBoundingClientRect().height) typeInputSearchText(search, wanted);
+    const menu = () => document.getElementById(jd.getAttribute("aria-controls") ?? "");
+    const option = () => Array.from(menu()?.querySelectorAll<HTMLElement>("[role='option'],.ant-select-dropdown-menu-item") ?? [])
+      .find(n => n.getBoundingClientRect().height && n.getAttribute("aria-disabled") !== "true" && n.textContent?.trim() === wanted);
+    try {
+      if (!await waitForCondition(() => !!option(), {timeoutMs:1600})) return false;
+      const pick = option();
+      if (!pick) return false;
+      await humanClick(pick);
+      return await waitForCondition(() => selected() === wanted, {timeoutMs:650});
+    } finally {
+      if (jd.getAttribute("aria-expanded") === "true") pressKeyOn(search ?? jd, "Escape", "Escape");
+    }
   }
   // §7.6：已有值控件默认跳过（LLM 层仍可能对已有值字段下发 assignment）
   if (isPrefilledSkip(a)) return false;
@@ -4404,9 +4213,17 @@ export async function applyOneAssignmentAsync(
     const val = (a.value ?? "").trim();
     if (
       val &&
-      (ctrl instanceof HTMLInputElement || ctrl instanceof HTMLTextAreaElement)
+      (ctrl instanceof HTMLTextAreaElement ||
+        (ctrl instanceof HTMLInputElement && !/^(checkbox|radio)$/.test(ctrl.type)))
     ) {
-      await waitForFieldCommitted(ctrl, val, 1600);
+      if (!await waitForFieldCommitted(ctrl, val, 800)) {
+        const live = resolveNativeFillElement(resolveAssignmentTarget(a));
+        if (!(live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement) ||
+            !controlShowsExpected(live, val) || fieldRowHasError(live)) {
+          ctrl.removeAttribute(FILL_MARK);
+          return false;
+        }
+      }
     }
     await sleep(needsCascadeSettle(a) ? cascadeSettleMs(a) : 100);
   }
@@ -4434,10 +4251,18 @@ function readActualValue(a: PluginFieldAssignmentDto): string {
   try {
     const matched = resolveAssignmentTarget(a);
     if (!matched) return "";
+    if (matched.matches(".ant-cascader-input") && matched.closest("[class*='fieldItem___']"))
+      return matched.closest(".ant-cascader-picker")?.querySelector(".ant-cascader-picker-label")?.textContent?.trim() ?? "";
+    if (matched.matches(".ant-select-selection[role='combobox']") && matched.closest("[class*='fieldItem___']")) {
+      return matched.querySelector(".ant-select-selection-selected-value")?.textContent?.trim() ?? "";
+    }
     const ctrl = resolveNativeFillElement(matched);
     if (ctrl instanceof HTMLSelectElement) {
       const opt = ctrl.options[ctrl.selectedIndex];
       return opt ? (opt.textContent || opt.value || "").trim() : (ctrl.value || "").trim();
+    }
+    if (ctrl instanceof HTMLInputElement && shouldUseTypeaheadPath(a, matched)) {
+      return comboboxCommittedText(ctrl) || (ctrl.closest(".ud__select") ? ctrl.value.trim() : "");
     }
     if (ctrl instanceof HTMLInputElement || ctrl instanceof HTMLTextAreaElement) {
       return (ctrl.value || "").trim();
@@ -4518,6 +4343,120 @@ function classifyAssignmentOutcome(
   return { selector, clientFieldKey, status: "error", failReason };
 }
 
+/** 仅复核本次已经写成功的联动文本，避免覆盖站点派生值或用户后续编辑。 */
+export function changedTextResult(step: PluginFieldAssignmentDto): PluginFieldFeedbackItem | null {
+  const expected = step.value?.trim();
+  if (!needsFinalTextCheck(step) || !expected || step.prefilledValue?.trim()) return null;
+  const ctrl = resolveNativeFillElement(resolveAssignmentTarget(step));
+  if (ctrl instanceof HTMLInputElement && ctrl.value.trim() === expected) return null;
+  ctrl?.removeAttribute(FILL_MARK);
+  return { selector: step.selector, clientFieldKey: step.clientFieldKey, status: "error",
+    failReason: !ctrl ? "selector_miss" : ctrl.disabled || ("readOnly" in ctrl && ctrl.readOnly) ? "readonly" : "other" };
+}
+
+function reconcileDependentFieldResults(
+  ordered: PluginFieldAssignmentDto[],
+  results: PluginFieldFeedbackItem[],
+  onChange?: (assignment: PluginFieldAssignmentDto, index: number, filled: boolean) => void
+): void {
+  results.forEach((result, index) => {
+    const assignment = ordered[index]!;
+    if (result.status !== "filled") {
+      // 起止项共用一条站点校验；先填的一端可能要等另一端填妥才通过。
+      // 只恢复本批确实点选过、最终回读一致且行校验已通过的 Ant 年月。
+      const endpoint = resolveNativeFillElement(resolveAssignmentTarget(assignment));
+      const expectedMonth = parseYearMonth(assignment.value ?? "");
+      if (result.failReason === "date_nav_failed" && endpoint instanceof HTMLInputElement &&
+          isMtdWorkMonth(endpoint) && expectedMonth && inputValueLooksLikeYearMonth(endpoint, expectedMonth) &&
+          !fieldRowHasError(endpoint)) {
+        markFilled(endpoint);
+        results[index] = classifyAssignmentOutcome(assignment, true);
+        onChange?.(assignment, index, true);
+        return;
+      }
+      if (result.failReason !== "date_nav_failed" || !dateRoleOf(assignment)) return;
+      const ctrl = resolveNativeFillElement(resolveAssignmentTarget(assignment));
+      const ym = parseYearMonth(assignment.value ?? "");
+      if (ctrl instanceof HTMLInputElement && monthInputs.has(ctrl) && ym &&
+          inputValueLooksLikeYearMonth(ctrl, ym) && !fieldRowHasError(ctrl)) {
+        markFilled(ctrl);
+        results[index] = classifyAssignmentOutcome(assignment, true);
+        onChange?.(assignment, index, true);
+      }
+      return;
+    }
+    for (const step of expandAssignmentSteps(assignment)) {
+      const matched = resolveAssignmentTarget(step);
+      const ctrl = resolveNativeFillElement(matched);
+      if (needsFinalTextCheck(step)) {
+        const change = changedTextResult(step);
+        if (!change) continue;
+        results[index] = { ...change, selector: result.selector, clientFieldKey: result.clientFieldKey };
+        onChange?.(assignment, index, false);
+        break;
+      }
+      if (!isDatePickerMode(step) && !(ctrl instanceof HTMLInputElement &&
+          ctrl.closest(DATE_PICKER_HOST_SEL))) continue;
+      if (step.prefilledValue?.trim() || shouldSkipAssignment(step)) continue;
+      const value = (step.value ?? "").trim();
+      const parts = parseIsoLikeDate(value);
+      const month = isYearMonthOnly(value) ? parseYearMonth(value) :
+        datePrecisionFor(step) === "year_month" || (ctrl instanceof HTMLInputElement && (monthInputs.has(ctrl) || isMtdWorkMonth(ctrl))) ? parts : null;
+      if (!parts && !month) continue;
+      if (ctrl instanceof HTMLInputElement && ctrl.closest("[class*='month-range-select']")) continue;
+      if (ctrl instanceof HTMLInputElement && !fieldRowHasError(ctrl) &&
+          (month ? inputValueLooksLikeYearMonth(ctrl, month) : !!parts && inputValueLooksLikeDate(ctrl, parts))) continue;
+      ctrl?.removeAttribute(FILL_MARK);
+      results[index] = {
+        selector: result.selector,
+        clientFieldKey: result.clientFieldKey,
+        status: "error",
+        failReason: matched ? "date_nav_failed" : "selector_miss",
+      };
+      onChange?.(assignment, index, false);
+      break;
+    }
+  });
+}
+
+function sameDocumentType(actual: string, expected: string): boolean {
+  const normalize = (s: string) => {
+    const value = s.trim().toLowerCase().replace(/[\s－-]+/g, "");
+    return /^(?:id_card|身份证|居民身份证|(?:中国|中国大陆|大陆)(?:居民)?身份证)$/.test(value)
+      ? "id_card" : value;
+  };
+  return !!actual.trim() && normalize(actual) === normalize(expected);
+}
+
+function selectedDocumentType(ctrl: HTMLInputElement): string {
+  return ctrl.closest(".ud__select")?.querySelector(".ud__select__selector__selectItem")?.textContent?.trim() ||
+    comboboxCommittedText(ctrl);
+}
+
+/** null 表示按常规路径执行。已选对的类型只读取，号码已有值时禁止重选类型。 */
+function documentStepDecision(ordered: PluginFieldAssignmentDto[]): (step: PluginFieldAssignmentDto) => boolean | null {
+  const types = ordered.filter(a => !a.subAssignments?.length && documentRole(a) === "type");
+  const numbers = ordered.filter(a => !a.subAssignments?.length && documentRole(a) === "number");
+  if (types.length !== 1 || numbers.length !== 1 || !types[0]!.value?.trim()) return () => null;
+  const type = types[0]!;
+  const number = numbers[0]!;
+  const expected = type.value!.trim();
+  return step => {
+    if (step !== type && step !== number) return null;
+    const ctrl = resolveNativeFillElement(resolveAssignmentTarget(type));
+    const selected = ctrl instanceof HTMLInputElement ? selectedDocumentType(ctrl) : readActualValue(type);
+    const matches = sameDocumentType(selected, expected) ||
+      (ctrl instanceof HTMLSelectElement && sameDocumentType(ctrl.value, expected));
+    if (step === number) return matches ? null : false;
+    if (isPrefilledSkip(type)) return null;
+    if (matches && ctrl) {
+      markFilled(ctrl);
+      return true;
+    }
+    return isPrefilledSkip(number) ? false : null;
+  };
+}
+
 export type AutofillApplyResult = {
   applied: number;
   skipped: number;
@@ -4533,17 +4472,17 @@ export async function applyAutofillAssignments(
 ): Promise<AutofillApplyResult> {
   resetAutofillCascadeState();
   setDateRangePeersFromBatch(assignments);
-  let applied = 0;
-  let skipped = 0;
   const fieldResults: PluginFieldFeedbackItem[] = [];
-  for (const a of sortAssignmentsByOrder(assignments)) {
+  const ordered = sortAssignmentsByOrder(assignments);
+  const documentDecision = documentStepDecision(ordered);
+  for (const a of ordered) {
     const prefilled = isPrefilledSkip(a);
-    const ok = await applyOneAssignmentAsync(a);
-    if (ok) applied++;
-    else skipped++;
+    const ok = documentDecision(a) ?? await applyOneAssignmentAsync(a);
     fieldResults.push(classifyAssignmentOutcome(a, ok, prefilled));
   }
-  return { applied, skipped, fieldResults };
+  reconcileDependentFieldResults(ordered, fieldResults);
+  const applied = fieldResults.filter((result) => result.status === "filled").length;
+  return { applied, skipped: fieldResults.length - applied, fieldResults };
 }
 
 export type ApplyProgressCallback = (info: {
@@ -4552,6 +4491,8 @@ export type ApplyProgressCallback = (info: {
   hint: string;
   phase: "before" | "after";
   appliedThis: boolean;
+  reconciled?: boolean;
+  failReason?: PluginFieldFeedbackItem["failReason"];
   /** after 阶段有效：本条写入的分类结果（skipped 属正常跳过，不应画错误描边） */
   outcome?: "filled" | "skipped" | "error";
   assignment: PluginFieldAssignmentDto;
@@ -4573,10 +4514,9 @@ export async function applyAutofillAssignmentsProgressive(
   setDateRangePeersFromBatch(assignments);
   const pauseBefore = opts.pauseBeforeWriteMs ?? 60;
   const pauseAfter = opts.pauseAfterWriteMs ?? 45;
-  let applied = 0;
-  let skipped = 0;
   const fieldResults: PluginFieldFeedbackItem[] = [];
   const ordered = sortAssignmentsByOrder(assignments);
+  const documentDecision = documentStepDecision(ordered);
   const total = ordered.length;
   let index = 0;
   for (const a of ordered) {
@@ -4597,9 +4537,7 @@ export async function applyAutofillAssignmentsProgressive(
     await sleep(pauseBefore);
     await nextPaint();
     const prefilled = isPrefilledSkip(a);
-    const ok = await applyOneAssignmentAsync(a);
-    if (ok) applied++;
-    else skipped++;
+    const ok = documentDecision(a) ?? await applyOneAssignmentAsync(a);
     const outcome = classifyAssignmentOutcome(a, ok, prefilled);
     fieldResults.push(outcome);
     opts.onStep?.({
@@ -4609,6 +4547,7 @@ export async function applyAutofillAssignmentsProgressive(
       phase: "after",
       appliedThis: ok,
       outcome: outcome.status,
+      failReason: outcome.failReason,
       assignment: a,
     });
     await sleep(pauseAfter);
@@ -4616,5 +4555,19 @@ export async function applyAutofillAssignmentsProgressive(
     if (index < total) await sleep(Math.max(0, opts.stepDelayMs) + cascadePause);
     else if (cascadePause > 0) await sleep(cascadePause);
   }
-  return { applied, skipped, fieldResults };
+  reconcileDependentFieldResults(ordered, fieldResults, (assignment, mismatchIndex, filled) => {
+    opts.onStep?.({
+      index: mismatchIndex + 1,
+      total,
+      hint: assignment.userHint || assignment.labelText || "",
+      phase: "after",
+      appliedThis: filled,
+      outcome: filled ? "filled" : "error",
+      reconciled: true,
+      failReason: fieldResults[mismatchIndex]?.failReason,
+      assignment,
+    });
+  });
+  const applied = fieldResults.filter((result) => result.status === "filled").length;
+  return { applied, skipped: fieldResults.length - applied, fieldResults };
 }

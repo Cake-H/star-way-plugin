@@ -453,261 +453,76 @@ export function dedupeSnapshotFieldsByLabel(
   return out;
 }
 
-export function parseModuleIndexFromClientKey(key: string | null | undefined): number | null {
-  if (!key) return null;
-  const m = key.match(/\.(\d+)\./);
-  if (!m) return null;
-  const n = parseInt(m[1], 10);
-  return Number.isFinite(n) ? n : null;
-}
-
-function labelMatchesField(caption: string, labelText: string): boolean {
-  const a = norm(caption);
-  const b = norm(labelText);
-  if (!a || !b) return false;
-  if (a === b || a.includes(b) || b.includes(a)) return true;
-  if (/请输入/.test(b) && a.includes(b.replace(/^请输入/, ""))) return true;
-  return false;
-}
-
-/**
- * 日期区间半区的题面等价物：美团 mtd 把「在校时间」行内两个输入框的占位符写成
- * 「入学时间」「毕业时间」，行容器里也没有 label 节点 —— 题面校验会误判选择器失配。
- * date_start/end 半区允许「入学/开始/start」「毕业/结束/end」类题面兜底（互斥防错配）。
- */
-function dateRoleCaptionMatches(
-  caption: string,
-  compoundSegment: string | null | undefined
-): boolean {
-  const s = (compoundSegment || "").toLowerCase();
-  const cap = caption.replace(/[*＊:：\s]/g, "");
-  if (s === "date_start") {
-    return /(入学|开始|起始|start)/i.test(cap) && !/(毕业|结束|截止|end)/i.test(cap);
-  }
-  if (s === "date_end") {
-    return /(毕业|结束|截止|end)/i.test(cap) && !/(入学|开始|起始)/i.test(cap);
-  }
-  return false;
-}
-
-/**
- * 快照时各字段控件的文档绝对坐标注册表。写回期路径选择器在 React 页可能漂移
- * （命中同页其他字段），同名题面（跨块的「描述」）歧义时按原位置就近归位。
- * 仅存活于页面会话内：COLLECT_SNAPSHOT 与 APPLY_ASSIGNMENTS 之间 DOM 位置不变。
- */
-const snapshotFieldPositions = new Map<string, { top: number; left: number }>();
-
-export function clearSnapshotFieldPositions(): void {
-  snapshotFieldPositions.clear();
-}
-
-export function rememberSnapshotFieldPosition(selector: string, el: HTMLElement): void {
-  const key = selector.trim();
-  if (!key || snapshotFieldPositions.has(key)) return;
-  const r = el.getBoundingClientRect();
-  snapshotFieldPositions.set(key, {
-    top: r.top + window.scrollY,
-    left: r.left + window.scrollX,
-  });
-}
-
-/** 通用占位题面：placeholder 为「请输入/请选择」之类时无法用于校验，不算失配 */
+/** 通用占位文案不作为字段题面。 */
 const GENERIC_CAPTION_RE =
   /^(请输入|请选择|请填写|请搜索|输入|选择|填写|搜索|搜索关键词|关键字|关键词|please(enter|input|select|search)?|enter|input|select|search|keyword)?$/i;
 
-/** selector 命中位置与快照原位置允许的最大偏移（px）；超过视为选择器漂移到别的字段 */
-const SELECTOR_DRIFT_TOLERANCE_PX = 150;
+const FIELD_OWNER_SELECTOR = ".apply-field, [class^='apply-field-'], " + ROW_SELECTOR;
+const snapshotFieldTargets = new Map<string, { element: HTMLElement; owner: Element | null } | null>();
 
-/** selector 失效或命中隐藏副本时，按 label + compound + moduleIndex + 快照原位置找可见控件 */
-export function resolveVisibleFieldElement(
-  selector: string | null | undefined,
-  labelText: string | null | undefined,
-  compoundSegment: string | null | undefined,
-  clientFieldKey: string | null | undefined,
-  opts?: { skipFilledControls?: boolean }
-): Element | null {
-  const label = norm(labelText || "");
-  const selKey = selector?.trim() || "";
-  const origin = selKey ? snapshotFieldPositions.get(selKey) : undefined;
+export function clearSnapshotFieldTargets(): void {
+  snapshotFieldTargets.clear();
+}
 
-  // 二次解析模式：跳过本插件已成功填入的控件（带 data-sa-filled 且有值）。
-  // 同名题面（各经历卡片共享「起止时间」「描述」）在选择器瞬态失效时，
-  // 标签兜底会落到上一张卡片已填好的输入框 → 静默误判失败；
-  // 排除已填控件后兜底才能落到本卡片真正的空框上。
-  const isFilledForeign = (n: HTMLElement): boolean => {
-    if (!opts?.skipFilledControls) return false;
-    if (!n.hasAttribute("data-sa-filled")) return false;
-    if (
-      n instanceof HTMLInputElement ||
-      n instanceof HTMLTextAreaElement
-    ) {
-      return (n.value || "").trim().length > 0;
-    }
-    return false;
-  };
-
-  const absPos = (el: HTMLElement): { top: number; left: number } => {
-    const r = el.getBoundingClientRect();
-    return { top: r.top + window.scrollY, left: r.left + window.scrollX };
-  };
-  const distToOrigin = (el: HTMLElement): number => {
-    if (!origin) return 0;
-    const p = absPos(el);
-    return Math.abs(p.top - origin.top) + Math.abs(p.left - origin.left);
-  };
-
-  if (selKey) {
-    try {
-      // 同一选择器可能命中多个节点（字节 ud 每个 [data-form-field-id] 在 DOM 里
-      // 有 ×2 的模板/隐藏副本）：只查第一个会在首个是隐藏副本时整段放弃、落进
-      // label 模糊走查，被「学历类型 ⊃ 学历」这类包含关系误配到别的字段。
-      // 遍历全部匹配，逐个做可见性/题面/位置校验；多个通过时优先题面精确相等者。
-      const hits = querySelectorAllDeep(document, selKey);
-      const passing: { el: HTMLElement; exact: boolean }[] = [];
-      for (const hit of hits) {
-        if (!(hit instanceof HTMLElement) || !isFieldControlVisible(hit)) continue;
-        if (isFilledForeign(hit)) continue;
-        let ok = true;
-        let exact = false;
-        // 题面校验：React 重渲染后路径选择器可能命中同页其他字段
-        // （项目描述的选择器漂到实习描述）。题面具体且明确失配时按未命中处理；
-        // 题面为空或是「请输入」类通用占位时无法判断，放行。
-        if (label) {
-          const cap = rowCaption(hit);
-          const capT = cap.replace(/[*＊:：\s]/g, "").trim();
-          exact = capT === label;
-          if (
-            capT &&
-            !GENERIC_CAPTION_RE.test(capT) &&
-            !labelMatchesField(cap, label) &&
-            !dateRoleCaptionMatches(cap, compoundSegment)
-          ) {
-            ok = false;
-          }
-        }
-        // 位置校验：同名题面（各经历块的「描述」）label 校验无法区分，
-        // 命中元素远离快照原位置即视为漂移
-        if (ok && origin && distToOrigin(hit) > SELECTOR_DRIFT_TOLERANCE_PX) ok = false;
-        if (ok) passing.push({ el: hit, exact });
-      }
-      if (passing.length) {
-        return (passing.find((p) => p.exact) ?? passing[0]!).el;
-      }
-    } catch {
-      /* fall through */
-    }
+export function rememberSnapshotFieldTarget(selector: string, element: HTMLElement): void {
+  const key = selector.trim();
+  if (!key) return;
+  const original = snapshotFieldTargets.get(key);
+  if (original === null || original?.element === element) return;
+  if (original?.element.isConnected && isFieldControlVisible(original.element)) {
+    if (isFieldControlVisible(element)) snapshotFieldTargets.set(key, null);
+    return;
   }
+  snapshotFieldTargets.set(key, { element, owner: element.parentElement?.closest(FIELD_OWNER_SELECTOR) ?? null });
+}
 
-  if (!label) return null;
-  const moduleIndex = parseModuleIndexFromClientKey(clientFieldKey);
-
-  type Cand = { el: HTMLElement; top: number; left: number; dist: number; exact: boolean; filled: boolean };
-  const cands: Cand[] = [];
-
-  const walk = (scope: Document | ShadowRoot) => {
-    scope.querySelectorAll("input, textarea, select").forEach((n) => {
-      if (!(n instanceof HTMLElement)) return;
-      if (!isFieldControlVisible(n)) return;
-      let cap = rowCaption(n);
-      // 勾选控件的题面常在自己的包装 label 里（美团页脚协议勾选：form-item 行结构
-      // 之外、无 placeholder），rowCaption 取不到时用包装 label / aria-label 兜底
-      if (!cap && n instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(n.type)) {
-        cap = norm(
-          n.closest("label")?.textContent || n.getAttribute("aria-label") || ""
-        );
-      }
-      if (!labelMatchesField(cap, label) && !dateRoleCaptionMatches(cap, compoundSegment))
-        return;
-      if (compoundSegment === "date_start" && !/(入学|开始|start)/i.test(cap + label)) {
-        if (/结束|毕业|end/i.test(cap)) return;
-      }
-      if (compoundSegment === "date_end" && !/(毕业|结束|end)/i.test(cap + label)) {
-        if (/入学|开始|start/i.test(cap) && !/结束|毕业/.test(cap)) return;
-      }
-      if (compoundSegment === "dial_code" || compoundSegment === "id_type") {
-        if (
-          !n.closest(
-            ".semi-select, .arco-select, [role=combobox], .ant-select, .el-select, .mtd-select, .lion-select, .t-select, .n-select, .byted-select, .ud-select"
-          )
-        )
-          return;
-      }
-      if (compoundSegment === "local_number" || compoundSegment === "id_number") {
-        const row = n.closest("[class*='form-item'], [data-form-field-id], tr");
-        // 排除原生 select 和 Semi/Arco/Meituan 等伪下拉内的 input（它们属于区号/证件类型等前缀选择器）
-        if (
-          row?.querySelector(
-            "select, [role=combobox], .semi-select, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .t-select, .n-select, .byted-select, .ud-select"
-          ) &&
-          (n.closest("select") ||
-            n.closest(
-              '[role="combobox"], .semi-select, .arco-select, .mtd-select, .lion-select, .ant-select, .el-select, .t-select, .n-select, .byted-select, .ud-select'
-            ))
-        ) {
-          return;
-        }
-      }
-      const r = n.getBoundingClientRect();
-      cands.push({
-        el: n,
-        top: r.top,
-        left: r.left,
-        dist: distToOrigin(n),
-        exact: cap.replace(/[*＊:：\s]/g, "").trim() === label,
-        filled: isFilledForeign(n),
-      });
-    });
-    scope.querySelectorAll("*").forEach((el) => {
-      if (el instanceof HTMLElement && el.shadowRoot) walk(el.shadowRoot);
-    });
-  };
-  walk(document);
-
-  // 精确题面优先：label「学历」的包含匹配会同时收进「学历类型」字段
-  // （labelMatchesField 是包含即中）。存在精确相等候选时丢弃仅包含匹配者，
-  // 从源头防止解析到相邻的同族字段。组合段（日期半区/区号等）题面语义特殊，不动。
-  if (!compoundSegment && cands.some((c) => c.exact) && cands.some((c) => !c.exact)) {
-    for (let i = cands.length - 1; i >= 0; i--) {
-      if (!cands[i]!.exact) cands.splice(i, 1);
-    }
-  }
-
-  cands.sort((a, b) => a.top - b.top || a.left - b.left);
-  if (!cands.length) return null;
-
-  // 快照原位置就近归位：跨块同名题面（项目/实习/工作块各自的「描述」）歧义时，
-  // 快照时记录的元素位置是最可靠的身份信息 —— 页面在采集与写回之间位置不变
-  if (origin) {
-    const pool = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
-    if (!pool.length) return null;
-    let best = pool[0]!;
-    for (const c of pool) if (c.dist < best.dist) best = c;
-    return best.el;
-  }
-
-  const unfilled = opts?.skipFilledControls ? cands.filter((c) => !c.filled) : cands;
-  if (moduleIndex != null && moduleIndex < unfilled.length) return unfilled[moduleIndex]!.el;
-  // 共享题面的日期区间（整行「起止时间」）：开始取行内最左、结束取最右，
-  // 避免两个 subAssignment 写进同一个日期框互相覆盖。
-  // 二次解析（skipFilledControls）时按行分组后从未填成员中挑选；整行都已填
-  // （上一张卡片已填好的同名字段）则跳过该行，落到本卡片真正的空框上。
+/** 只在原控件或原字段行内恢复定位，避免跨经历块写入同名字段。 */
+export function resolveVisibleFieldElement(selector: string | null | undefined): Element | null {
+  const key = selector?.trim();
+  if (!key) return null;
+  const original = snapshotFieldTargets.get(key);
+  if (original === null) return null;
   if (
-    (compoundSegment === "date_start" || compoundSegment === "date_end") &&
-    cands.length > 1
+    original?.element.isConnected &&
+    (!original.owner || original.owner.contains(original.element)) &&
+    isFieldControlVisible(original.element)
   ) {
-    for (const c of cands) {
-      const row = c.el.closest("[class*='form-item'], [data-form-field-id], tr");
-      if (!row) continue;
-      const inRow = cands.filter((o) => row.contains(o.el));
-      if (inRow.length < 2) continue;
-      const usable = inRow.filter((o) => !o.filled);
-      if (!usable.length) continue;
-      return (compoundSegment === "date_end" ? usable[usable.length - 1] : usable[0])!.el;
-    }
-    const pool = opts?.skipFilledControls ? unfilled : cands;
-    if (!pool.length) return null;
-    return (compoundSegment === "date_end" ? pool[pool.length - 1] : pool[0])!.el;
+    return original.element;
   }
-  if (opts?.skipFilledControls && !unfilled.length) return null;
-  return (opts?.skipFilledControls ? unfilled : cands)[0]!.el;
+
+  // 原字段行已被移除时，位置型选择器可能刚好指向另一张卡片。
+  if (original && !original.owner?.isConnected) return null;
+  try {
+    const hits = querySelectorAllDeep(document, key).filter(
+      (hit): hit is HTMLElement =>
+        hit instanceof HTMLElement &&
+        hit.matches("input, textarea, select, [contenteditable='true']") &&
+        isFieldControlVisible(hit) &&
+        (!original || original.owner!.contains(hit))
+    );
+    if (hits.length !== 1) return null;
+    const hit = hits[0]!;
+    if (original) {
+      const before = original.element;
+      if (before.tagName !== hit.tagName) return null;
+      for (const attr of ["type", "name", "id", "placeholder", "aria-label"]) {
+        if (before.getAttribute(attr) !== hit.getAttribute(attr)) return null;
+      }
+      // 区间两端/区号与手机号共用一行时，仅凭同一行不足以确认身份。
+      if (original.owner!.querySelectorAll(hit.tagName).length > 1) {
+        const stableKey = hit.getAttribute("id") || hit.getAttribute("name") ||
+          hit.getAttribute("placeholder") || hit.getAttribute("aria-label");
+        if (!stableKey) return null;
+        const matchingPeers = Array.from(original.owner!.querySelectorAll(hit.tagName)).filter(
+          (peer) => ["id", "name", "placeholder", "aria-label"].every(
+            (attr) => peer.getAttribute(attr) === hit.getAttribute(attr)
+          )
+        );
+        if (matchingPeers.length !== 1) return null;
+      }
+    }
+    return hit;
+  } catch {
+    return null;
+  }
 }

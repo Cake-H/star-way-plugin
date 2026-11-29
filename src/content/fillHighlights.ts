@@ -13,31 +13,38 @@ const CLS_ERR = "sa-af-error";
 const DATA_SA_RING = "data-sa-af-ring";
 
 const HIGHLIGHT_STYLE_TEXT = `
-    @keyframes sa-af-fill-pulse {
-      0%, 100% { box-shadow: 0 0 0 3px rgba(232, 163, 23, 0.45), 0 0 14px rgba(232, 163, 23, 0.25); }
-      50% { box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.55), 0 0 22px rgba(250, 204, 21, 0.35); }
+  .${CLS_FILL} {
+    --sa-af-result-color: #9d5b00;
+    --sa-af-result-width: 2px;
+    --sa-af-result-style: solid;
+  }
+  .${CLS_FILL_DONE} {
+    --sa-af-result-color: #b17417;
+    --sa-af-result-width: 2px;
+    --sa-af-result-style: solid;
+  }
+  .${CLS_ERR} {
+    --sa-af-result-color: #c03848;
+    --sa-af-result-width: 2px;
+    --sa-af-result-style: dashed;
+  }
+  :is(.${CLS_FILL}, .${CLS_FILL_DONE}, .${CLS_ERR}):not(:focus-visible) {
+    outline: var(--sa-af-result-width) var(--sa-af-result-style) var(--sa-af-result-color) !important;
+    outline-offset: -1px !important;
+  }
+  /* Keep the site's keyboard focus indicator and show the result inside the control. */
+  :is(.${CLS_FILL}, .${CLS_FILL_DONE}, .${CLS_ERR}):focus-visible {
+    box-shadow: inset 0 0 0 var(--sa-af-result-width) var(--sa-af-result-color) !important;
+  }
+  @media (forced-colors: active) {
+    :is(.${CLS_FILL}, .${CLS_FILL_DONE}, .${CLS_ERR}):not(:focus-visible) {
+      outline-color: Highlight !important;
     }
-    .${CLS_FILL} {
-      animation: sa-af-fill-pulse 1.1s ease-in-out infinite !important;
-      outline: 3px solid #f59e0b !important;
-      outline-offset: 2px !important;
-      isolation: isolate;
+    :is(.${CLS_FILL}, .${CLS_FILL_DONE}, .${CLS_ERR}):focus-visible {
+      text-decoration: underline var(--sa-af-result-style) !important;
     }
-    .${CLS_FILL_DONE} {
-      animation: none !important;
-      outline: 2px solid rgba(217, 119, 6, 0.95) !important;
-      outline-offset: 2px !important;
-      background-color: rgba(254, 243, 199, 0.14) !important;
-      isolation: isolate;
-    }
-    .${CLS_ERR} {
-      animation: none !important;
-      outline: 2px solid #dc2626 !important;
-      outline-offset: 2px !important;
-      background-color: rgba(254, 226, 226, 0.22) !important;
-      isolation: isolate;
-    }
-  `;
+  }
+`;
 
 let lastPulseEl: HTMLElement | null = null;
 let pagehideBound = false;
@@ -169,107 +176,83 @@ function ensureShadowHighlightStylesForElement(el: HTMLElement): void {
   }
 }
 
+const marked = new Set<HTMLElement>();
+const titles = new WeakMap<HTMLElement, { previous: string | null; tip: string }>();
+
 function stripRingVisual(el: HTMLElement): void {
   el.removeAttribute(DATA_SA_RING);
+  el.removeAttribute("data-sa-block-reason");
   el.classList.remove(CLS_FILL, CLS_FILL_DONE, CLS_ERR);
-  for (const p of [
-    "outline",
-    "outline-offset",
-    "box-shadow",
-    "background-color",
-    "animation",
-    "z-index",
-    "position",
-  ]) {
-    el.style.removeProperty(p);
+  const title = titles.get(el);
+  if (title && el.title === title.tip) {
+    if (title.previous === null) el.removeAttribute("title");
+    else el.title = title.previous;
   }
+  titles.delete(el);
+  marked.delete(el);
 }
 
-/**
- * 仅需压过同级的普通表单内容（z-index auto/0）让描边完整可见；
- * 绝不能用天文数字——曾用 2^31-2/2^31-1，结果美团 mtd 月历/下拉弹层
- * （body 级弹层 z-index 千级）被已填行的描边盖住，用户点不到选项。
- */
-function safeElevate(el: HTMLElement, zIndex: string): void {
-  const pos = window.getComputedStyle(el).position;
-  if (pos === "static") {
-    el.style.setProperty("position", "relative", "important");
+function paintRing(el: HTMLElement, className: string, tip?: string): void {
+  ensureShadowHighlightStylesForElement(el);
+  stripRingVisual(el);
+  if (tip) {
+    titles.set(el, { previous: el.getAttribute("title"), tip });
+    el.title = tip;
   }
-  el.style.setProperty("z-index", zIndex, "important");
+  el.setAttribute(DATA_SA_RING, "1");
+  el.classList.add(className);
+  marked.add(el);
 }
 
-function setActiveRing(el: HTMLElement): void {
-  ensureShadowHighlightStylesForElement(el);
-  stripRingVisual(el);
-  el.setAttribute(DATA_SA_RING, "1");
-  el.classList.add(CLS_FILL);
-  el.style.setProperty("outline", "3px solid #f59e0b", "important");
-  el.style.setProperty("outline-offset", "2px", "important");
-  el.style.setProperty(
-    "box-shadow",
-    "0 0 0 4px rgba(245, 158, 11, 0.55), 0 0 18px rgba(245, 158, 11, 0.4)",
-    "important"
-  );
-  safeElevate(el, "2");
+function setActiveRing(el: HTMLElement): void { paintRing(el, CLS_FILL); }
+function setDoneRing(el: HTMLElement): void { paintRing(el, CLS_FILL_DONE, "已填入"); }
+function setErrorRing(el: HTMLElement, tip?: string): void { paintRing(el, CLS_ERR, tip); }
+
+const VISUAL_CONTROL_SELECTOR = "input:not([type='hidden']), textarea, select, [contenteditable='true']";
+const FIELD_BOUNDARY_SELECTOR =
+  ".ud-formily-item, .ant-form-item, .mtd-form-item, .arco-form-item, .semi-form-field, .field-row, tr, fieldset, form";
+
+function hasComponentBorder(style: CSSStyleDeclaration): boolean {
+  return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]
+    .every(width => parseFloat(width) > 0);
 }
 
-function setDoneRing(el: HTMLElement): void {
-  ensureShadowHighlightStylesForElement(el);
-  stripRingVisual(el);
-  el.setAttribute(DATA_SA_RING, "1");
-  el.classList.add(CLS_FILL_DONE);
-  el.style.setProperty("outline", "2px solid rgba(217, 119, 6, 0.95)", "important");
-  el.style.setProperty("outline-offset", "2px", "important");
-  el.style.setProperty(
-    "box-shadow",
-    "0 0 0 2px rgba(245, 158, 11, 0.4)",
-    "important"
-  );
-  el.style.setProperty(
-    "background-color",
-    "rgba(254, 243, 199, 0.14)",
-    "important"
-  );
-  safeElevate(el, "1");
+/** A borderless native input often sits inside the visible component frame. */
+function locateVisualControl(el: HTMLElement): HTMLElement {
+  if (!el.matches(VISUAL_CONTROL_SELECTOR) || hasComponentBorder(getComputedStyle(el))) return el;
+
+  const rect = el.getBoundingClientRect();
+  for (let parent = el.parentElement, depth = 0; parent && depth < 6; parent = parent.parentElement, depth++) {
+    if (parent.matches(FIELD_BOUNDARY_SELECTOR)) break;
+    const separateDateEndpoint = parent.matches(
+      "[class*='dateRangeStartPicker___'], [class*='dateRangeEndPicker___']"
+    );
+    if (!separateDateEndpoint && !hasComponentBorder(getComputedStyle(parent))) continue;
+    const shell = parent.getBoundingClientRect();
+    if (!shell.width || !shell.height ||
+        shell.left > rect.left + 1 || shell.top > rect.top + 1 ||
+        shell.right < rect.right - 1 || shell.bottom < rect.bottom - 1) continue;
+
+    // A shared range or compound row must never color the other endpoint.
+    const hasPeer = Array.from(parent.querySelectorAll(VISUAL_CONTROL_SELECTOR))
+      .some(control => control !== el && control.getClientRects().length > 0);
+    if (hasPeer) break;
+    return parent;
+  }
+  return el;
 }
 
-function setErrorRing(el: HTMLElement, title?: string): void {
-  ensureShadowHighlightStylesForElement(el);
-  stripRingVisual(el);
-  el.setAttribute(DATA_SA_RING, "1");
-  el.classList.add(CLS_ERR);
-  el.style.setProperty("outline", "2px solid #dc2626", "important");
-  el.style.setProperty("outline-offset", "2px", "important");
-  el.style.setProperty(
-    "box-shadow",
-    "inset 0 0 0 1px rgba(220, 38, 38, 0.35), 0 0 0 3px rgba(220, 38, 38, 0.25)",
-    "important"
-  );
-  el.style.setProperty(
-    "background-color",
-    "rgba(254, 226, 226, 0.22)",
-    "important"
-  );
-  safeElevate(el, "1");
-  if (title?.trim()) el.title = title.trim();
+export function markAutofillStepCompleted(a: PluginFieldAssignmentDto): void {
+  const control = locateAutofillScrollTarget(a) ?? locateFieldHighlightRoot(a);
+  if (!control) return;
+  const frame = locateVisualControl(control);
+  if (lastPulseEl === frame) lastPulseEl = null;
+  setDoneRing(frame);
 }
 
 /** 离开页面前清掉本批描边（含 Shadow 内节点） */
 export function clearAllFieldHighlights(): void {
-  document.querySelectorAll("[data-sa-block-reason]").forEach((n) => {
-    if (n instanceof HTMLElement) {
-      n.removeAttribute("title");
-      n.removeAttribute("data-sa-block-reason");
-    }
-  });
-  document.querySelectorAll(`[${DATA_SA_RING}="1"]`).forEach((n) => {
-    if (n instanceof HTMLElement) stripRingVisual(n);
-  });
-  document.querySelectorAll(`.${CLS_FILL}, .${CLS_FILL_DONE}, .${CLS_ERR}`).forEach(
-    (n) => {
-      if (n instanceof HTMLElement) stripRingVisual(n);
-    }
-  );
+  marked.forEach(stripRingVisual);
   lastPulseEl = null;
 }
 
@@ -318,22 +301,20 @@ export function locateAutofillScrollTarget(
 }
 
 /**
- * 渐进填表：上一格标为「已完成」，本格高亮并滚入视口（内联样式，Shadow 内也可见）。
+ * 填写前临时强调当前控件，结果由 after 回调单独绘制。
  */
 export function setAutofillStepHighlight(a: PluginFieldAssignmentDto): void {
   ensurePagehideCleanup();
   ensureHighlightStyles();
-  if (lastPulseEl) {
-    setDoneRing(lastPulseEl);
-  }
+  clearFillingHighlightsOnly();
   const scrollEl =
     locateAutofillScrollTarget(a) ?? locateFieldHighlightRoot(a);
   if (!scrollEl) {
     lastPulseEl = null;
     return;
   }
-  lastPulseEl = scrollEl;
-  setActiveRing(scrollEl);
+  lastPulseEl = locateVisualControl(scrollEl);
+  setActiveRing(lastPulseEl);
   try {
     scrollEl.scrollIntoView({ block: "center", behavior: "smooth" });
   } catch {
@@ -348,25 +329,14 @@ export function setAutofillStepHighlight(a: PluginFieldAssignmentDto): void {
   });
 }
 
-/** 本格跳过/失败：去掉当前脉冲并加红框（保留到离页） */
-export function markAutofillStepSkipped(a: PluginFieldAssignmentDto): void {
-  ensureHighlightStyles();
-  const el = locateAutofillScrollTarget(a) ?? locateFieldHighlightRoot(a);
-  if (lastPulseEl) {
-    stripRingVisual(lastPulseEl);
-    lastPulseEl = null;
-  }
-  if (el) {
-    setErrorRing(el, "本项未写入或已跳过，请核对后手动填写");
-  }
-}
-
-/** 最后一格仍在「填写中」脉冲时，标为已完成 */
-export function finalizeAutofillStepHighlights(): void {
-  if (lastPulseEl) {
-    setDoneRing(lastPulseEl);
-    lastPulseEl = null;
-  }
+export function markAutofillStepError(a: PluginFieldAssignmentDto, reason?: string | null): void {
+  clearFillingHighlightsOnly();
+  const el = locateAutofillScrollTarget(a);
+  if (!el) return;
+  const tip = reason === "date_nav_failed" ? "日期未能确认，请核对当前显示值" :
+    reason === "option_not_found" ? "选项未能确认，请核对当前选择" :
+    reason === "readonly" ? "此项只读，请核对当前值" : "填写结果与预期未能核对，请检查此项";
+  setErrorRing(locateVisualControl(el), `需核对 · ${tip}`);
 }
 
 function locateByLabelHints(labelText: string | null | undefined): HTMLElement | null {
@@ -425,10 +395,7 @@ function locateBlockedFieldRoot(b: PluginBlockedFieldDto): HTMLElement | null {
       if (matched instanceof HTMLElement) {
         const ctrl = resolveNativeFillElement(matched);
         const focus = (ctrl ?? matched) as HTMLElement;
-        const row = focus.closest(
-          "[data-form-field-id], .ud-formily-item, .arco-form-item, .semi-form-field, .ant-form-item, tr, .field-row, [class*='FormItem'], [class*='form-item']"
-        );
-        return (row as HTMLElement) ?? focus;
+        return focus;
       }
     } catch {
       /* fall through */
@@ -479,9 +446,13 @@ export function highlightBlockedFields(blocked: PluginBlockedFieldDto[]): void {
   for (const b of blocked) {
     const el = locateBlockedFieldRoot(b);
     if (!el) continue;
-    const tip = blockedReasonTip(b);
-    setErrorRing(el, tip || undefined);
-    if (b.reason) el.setAttribute("data-sa-block-reason", b.reason);
+    const frame = locateVisualControl(el);
+    if (frame.classList.contains(CLS_FILL_DONE)) continue;
+    const hint = blockedReasonTip(b);
+    const tip = el.matches("input[type='checkbox'], [role='checkbox']") && /下拉/.test(hint)
+      ? "请核对是否需要勾选此项" : hint;
+    setErrorRing(frame, `需核对 · ${tip}`);
+    if (b.reason) frame.setAttribute("data-sa-block-reason", b.reason);
   }
 }
 
@@ -490,8 +461,8 @@ export function setFillingHighlight(el: HTMLElement | null): void {
   ensureHighlightStyles();
   clearFillingHighlightsOnly();
   if (!el) return;
-  lastPulseEl = el;
-  setActiveRing(el);
+  lastPulseEl = locateVisualControl(el);
+  setActiveRing(lastPulseEl);
   try {
     el.scrollIntoView({ block: "center", behavior: "smooth" });
   } catch {
@@ -510,7 +481,7 @@ export function addErrorHighlight(
 ): void {
   ensureHighlightStyles();
   if (!el) return;
-  setErrorRing(el, title ?? undefined);
+  setErrorRing(locateVisualControl(el), title ?? undefined);
 }
 
 /** Scroll to the same field used for the fill-result highlight. */

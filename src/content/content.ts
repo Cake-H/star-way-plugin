@@ -1,4 +1,5 @@
 import {
+  changedTextResult,
   applyAutofillAssignments,
   applyAutofillAssignmentsProgressive,
   educationCascadeRanksOfPlan,
@@ -12,10 +13,11 @@ import { collectPageFormSnapshot, enrichSnapshotWithDropdownSamples } from "./fo
 import { expandResumeSectionsBeforeSnapshot } from "./snapshotExpand";
 import {
   clearAllFieldHighlights,
-  finalizeAutofillStepHighlights,
+  clearFillingHighlightsOnly,
   highlightBlockedFields,
   revealAutofillField,
-  markAutofillStepSkipped,
+  markAutofillStepError,
+  markAutofillStepCompleted,
   setAutofillStepHighlight,
 } from "./fillHighlights";
 import { fillPageFromResume } from "../shared/fill";
@@ -40,6 +42,7 @@ type ContentMsg =
   | {
       type: "APPLY_ASSIGNMENTS";
       assignments: PluginFieldAssignmentDto[];
+      priorTextChecks?: PluginFieldAssignmentDto[];
       progressive?: boolean;
       stepDelayMs?: number;
       /** 与采集快照 fields 同序的题目标题，用于云端未带 label 时写回兜底 */
@@ -178,6 +181,12 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
             // 教育级联守卫只等计划里真实存在的上游层级（字节无学院数据下发，
             // 按计划外字段阻塞会让 专业/学历 永远被静默跳过）
             setEducationCascadePlanRanks(educationCascadeRanksOfPlan(toApply));
+            const checkEarlierFields = () => (msg.priorTextChecks ?? []).flatMap(step => {
+              const mismatch = changedTextResult(step);
+              if (!mismatch) return [];
+              markAutofillStepError(step, mismatch.failReason);
+              return [mismatch];
+            });
             if (progressive && toApply.length > 0) {
               if (!preserveMarks) {
                 clearFillMarks();
@@ -188,18 +197,22 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
                   stepDelayMs: delay,
                   pauseBeforeWriteMs: 60,
                   pauseAfterWriteMs: 45,
-                  onStep: ({ phase, appliedThis, assignment, outcome }) => {
+                  onStep: ({ phase, appliedThis, assignment, outcome, failReason }) => {
                     if (phase === "before") {
                       setAutofillStepHighlight(assignment);
+                    } else if (outcome === "filled") {
+                      markAutofillStepCompleted(assignment);
                     } else if (!appliedThis && outcome === "error") {
                       // 仅真正写失败的画红色描边；主动跳过（已有值/无值）属正常行为
-                      markAutofillStepSkipped(assignment);
+                      markAutofillStepError(assignment, failReason);
+                    } else {
+                      clearFillingHighlightsOnly();
                     }
                   },
                 });
-              finalizeAutofillStepHighlights();
+              clearFillingHighlightsOnly();
               highlightBlockedFields(msg.blockedFields ?? []);
-              sendResponse({ ok: true, applied, skipped, fieldResults });
+              sendResponse({ ok: true, applied, skipped, fieldResults: [...fieldResults, ...checkEarlierFields()] });
             } else {
               if (!preserveMarks) {
                 clearFillMarks();
@@ -207,7 +220,7 @@ if (G.__SMARTAPPLY_CS_LISTENER__) {
               }
               const { applied, skipped, fieldResults } = await applyAutofillAssignments(toApply);
               highlightBlockedFields(msg.blockedFields ?? []);
-              sendResponse({ ok: true, applied, skipped, fieldResults });
+              sendResponse({ ok: true, applied, skipped, fieldResults: [...fieldResults, ...checkEarlierFields()] });
             }
           } catch (e) {
             sendResponse({
