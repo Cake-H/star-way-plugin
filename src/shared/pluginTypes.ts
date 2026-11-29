@@ -33,6 +33,7 @@ export type PluginPageFormFieldDto = {
   placeholder?: string | null;
   currentValue?: string | null;
   visible?: boolean | null;
+  required?: boolean;
 
   /** 网申内部字段 id，如 data-form-field-id（响应中应原样带回） */
   dataFormFieldId?: string | null;

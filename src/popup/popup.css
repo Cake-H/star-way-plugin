@@ -459,6 +459,11 @@ body:has(.options-page)::before {
   color: var(--text-secondary);
 }
 
+#btn-fill, #btn-options-tab, .fill-review-locate {
+  min-height: 32px;
+  padding-inline: 8px;
+}
+
 #btn-fill {
   color: var(--text-secondary);
 }
@@ -1386,3 +1391,18 @@ body.embed .options-page textarea#ta,
 body.embed textarea#ta {
   min-height: 200px;
 }
+
+.fill-review-header { flex-wrap: wrap; align-items: center; }
+.fill-review-open {
+  margin-inline-start: auto;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+.fill-review-open:focus-visible { outline: 2px solid currentColor; }
+.fill-review-fields[hidden] { display: none; }

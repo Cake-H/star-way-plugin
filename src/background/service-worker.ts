@@ -619,7 +619,7 @@ chrome.runtime.onMessage.addListener(
           }
           await setSelectedResumeId(rid);
           const detail = await fetchResumeDetail(rid);
-          await setResumeCache(detail.draft as ResumePayload);
+          await setResumeCache(detail.draft as ResumePayload, String(rid), detail.updatedAt);
           const remoteMappings = await fetchMappings().catch(
             () => [] as SiteMappingRule[]
           );
@@ -791,6 +791,8 @@ chrome.runtime.onMessage.addListener(
               frameId: got.picked.frameId,
               resumeId: got.rid,
               pageUrl: got.picked.snapshot.pageUrl ?? null,
+              reviewFields: got.picked.snapshot.fields.map(({selector,labelText,i18nLabel,clientFieldKey,required,currentValue}) =>
+                ({selector,labelText,i18nLabel,clientFieldKey,required,currentValue:currentValue?.trim() ? "1" : ""})),
             });
           } catch (e) {
             await setAutofillBadgeBusy(false);

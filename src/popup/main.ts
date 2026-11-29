@@ -1,6 +1,9 @@
 import "./popup.css";
+import { reviewPlan } from "../shared/sourceReview";
+import type { PluginPageFormFieldDto } from "../shared/pluginTypes";
 import {
   fetchAutofillFeedbackStats,
+  fetchResumeDetail,
   getAutofillPlanTask,
   logoutRemote,
   sendSmsCode,
@@ -201,7 +204,7 @@ function render() {
         </section>
 
         <section class="card hidden" id="mod-resume">
-          <label class="resume-label" for="resume-pick">填充简历</label>
+          <label class="resume-label" for="resume-pick">本次使用的简历</label>
           <select id="resume-pick" class="select"></select>
           <div class="sync-row">
             <span class="sync-status warn" id="sync-status">
@@ -311,6 +314,7 @@ function render() {
       clearTimeout(ctaDoneTimer);
       ctaDoneTimer = null;
     }
+    app.querySelector<HTMLSelectElement>("#resume-pick")!.disabled = s === "running";
     btnSmartFill.disabled = s !== "ready";
     btnSmartFill.classList.toggle("is-done", s === "done");
     ctaSpinner.classList.toggle("hidden", s !== "running");
@@ -325,6 +329,7 @@ function render() {
     btnSmartFill.title = s === "need-sync" ? "需先在上方同步简历，才能使用智能填入" : "";
     btnCancelFill.classList.toggle("hidden", s !== "running");
     btnFill.classList.toggle("hidden", s === "running");
+    btnFill.disabled = !lastHasResume || s === "running";
   }
 
   function markCtaDone() {
@@ -544,24 +549,14 @@ function render() {
 
       badgeNew.classList.toggle("hidden", !s.newUser);
 
-      lastHasResume = !!s.hasResume;
-      const nMap = s.mappingCount ?? 0;
-      if (s.hasResume) {
-        syncStatus.classList.remove("warn");
-        syncStatus.classList.add("ok");
-        syncStatus.innerHTML = `<span class="dot dot-green"></span><span>已同步 · 映射 <span class="num">${nMap}</span> 条</span>`;
-      } else {
-        syncStatus.classList.remove("ok");
-        syncStatus.classList.add("warn");
-        syncStatus.innerHTML = `<span class="dot dot-amber"></span><span>简历未同步，需先同步才能智能填入</span>`;
-      }
-      if (ctaState !== "running" && ctaState !== "done") setCta(idleCtaState());
-      if (!ctaFocusedOnce && ctaState === "ready") {
+      lastHasResume = false;
+      syncStatus.textContent = "正在核对当前简历版本…";
+      if (ctaState !== "running") setCta("need-sync");
+      await populateResumePick();
+      if (!ctaFocusedOnce && lastHasResume && ctaState !== "running") {
         ctaFocusedOnce = true;
         btnSmartFill.focus({ preventScroll: true });
       }
-
-      void populateResumePick();
       void refreshDataStrip();
     } catch {
       stateEl.classList.remove("hidden");
@@ -584,16 +579,19 @@ function render() {
           resumeId: number | string;
           title: string | null;
           isDefault: number | null;
+          updatedAt?: string | null;
           fullName: string | null;
         }[];
         selectedResumeId?: number | string | null;
       }>({ type: "FETCH_RESUME_LIST" });
       if (!r.ok || !r.list) {
+        syncStatus.textContent = "云端版本核对失败，请重新加载简历";
         sel.innerHTML = `<option value="">加载失败</option>`;
         setEmpty(false);
         return;
       }
       if (!r.list.length) {
+        syncStatus.textContent = "暂无可用简历";
         sel.innerHTML = `<option value="">暂无简历</option>`;
         setEmpty(true);
         return;
@@ -621,6 +619,18 @@ function render() {
       if (pick != null) {
         sel.value = pick;
         await sendBg({ type: "SET_SELECTED_RESUME", resumeId: pick });
+        const { resumeCacheVersion: version } = await chrome.storage.local.get("resumeCacheVersion");
+        if (sel.value !== pick) return;
+        const remote = r.list.find(item => String(item.resumeId) === pick);
+        const same = version?.resumeId === pick;
+        const known = same && version.updatedAt && remote?.updatedAt;
+        const latest = known && version.updatedAt === remote.updatedAt;
+        lastHasResume = !!latest || !!(same && !known);
+        syncStatus.classList.toggle("ok", !!latest);
+        syncStatus.classList.toggle("warn", !latest);
+        syncStatus.textContent = latest ? "已核对 · 与云端版本一致" : known ? "云端已更新，请同步后填写" :
+          same ? "已同步 · 云端版本时间未知" : "请先同步当前选中的简历";
+        if (ctaState !== "running") setCta(idleCtaState());
       }
     } catch {
       sel.innerHTML = `<option value="">加载失败</option>`;
@@ -632,10 +642,12 @@ function render() {
     const v = sel.value.trim();
     // 雪花 ID 是字符串，不能 Number()（19 位会丢精度）
     if (!v) return;
+    lastHasResume = false;
+    setCta("need-sync");
     showMsg("");
     try {
       await sendBg({ type: "SET_SELECTED_RESUME", resumeId: v });
-      showMsg("已切换简历，建议再点「同步简历」更新本地草稿。", "ok");
+      showMsg("已切换本次填写使用的简历。", "ok");
       await refreshState();
     } catch (e) {
       showMsg(e instanceof Error ? e.message : String(e), "err");
@@ -752,6 +764,7 @@ function render() {
         ok: boolean;
         taskId?: string;
         error?: string;
+        reviewFields?: PluginPageFormFieldDto[];
         /** 业务错误码（30007 未登录 / 30200 额度不足 / 10001 系统繁忙等） */
         errorCode?: number | null;
         resumeId?: number | string;
@@ -780,6 +793,10 @@ function render() {
       const submitAt = Date.now();
       const resumeId = sub.resumeId;
       const pageUrl = sub.pageUrl ?? null;
+      const reviewFields = sub.reviewFields ?? [];
+      const draft = resumeId == null ? null : await fetchResumeDetail(resumeId).then(r => r.draft).catch(() => null);
+      if (myRun !== smartFillRun) return;
+      const required = new Set(reviewFields.filter(f => f.required).map(f => f.selector));
       const filledSelectors = new Set<string>();
       /** 累积逐字段反馈（partial + final，final 覆盖 partial），SUCCEEDED 后统一上报 */
       const fieldResultMap = new Map<string, import("../shared/pluginTypes").PluginFieldFeedbackItem>();
@@ -907,7 +924,7 @@ function render() {
             await new Promise((r) => setTimeout(r, 120));
           }
           if (myRun !== smartFillRun) return;
-          const res = snap.result;
+          const res = snap.result && reviewPlan(snap.result, reviewFields, draft);
           if (!res) {
             fail("任务成功但未返回填表数据", taskId);
             return;
@@ -967,7 +984,7 @@ function render() {
           const filled = new Set(resultEntries.filter((item) => item.status === "filled").map((item) => item.selector));
           const retained = new Set((ar.retainedFields ?? []).map((item) => item.selector).filter((selector) => !filled.has(selector)));
           const needsReview = new Map<string, { field: PluginBlockedFieldDto; reason: string }>();
-          const missing = new Set<string>();
+
           const addReview = (field: PluginBlockedFieldDto, reason: string) => {
             const key = field.selector || field.clientFieldKey || field.dataFormFieldId || field.i18nLabel;
             if (key) needsReview.set(key, { field, reason });
@@ -976,8 +993,8 @@ function render() {
             if (field.selector && (filled.has(field.selector) || retained.has(field.selector))) continue;
             const reason = field.reason ?? "";
             const missingValue = /^(missing_value|no_value|missing_resume_value|missing_resume_data)$/.test(reason);
-            if (missingValue && field.selector) missing.add(field.selector);
-            addReview(field, missingValue ? "缺少简历数据" : reason === "no_mapping" || reason === "ambiguous" ? "无法匹配" : "需手动处理");
+
+            addReview(field, reason === "confirm_source" ? field.userHint || "请确认来源" : missingValue ? "缺少简历数据" : reason === "no_mapping" || reason === "ambiguous" ? "无法匹配" : "需手动处理");
           }
           for (const item of resultEntries) {
             if (item.status === "error" && !needsReview.has(item.selector)) {
@@ -995,11 +1012,20 @@ function render() {
               addReview({ selector, clientFieldKey: item.clientFieldKey }, "出生日期建议核对");
             } else if (!filled.has(selector) && !item.value?.trim() && !item.subAssignments?.length) {
               const missingValue = /missing|no_value|缺少|缺失/i.test(item.skipReason || "");
-              if (missingValue) missing.add(selector);
+              if (needsReview.has(selector)) continue;
               addReview({ selector, clientFieldKey: item.clientFieldKey }, missingValue ? "缺少简历数据" : "需核对填入方案");
             }
           }
-          const written = Math.max(filled.size, (ar.result?.applied ?? 0) + totalApplied);
+          const written = filled.size;
+          const reviews = [...needsReview.values()];
+          const missing = reviews.filter(item => item.reason === "缺少简历数据").length;
+          const priority = (item: typeof reviews[number]) => {
+            const label = ar?.fieldLabels?.[item.field.selector ?? ""] || item.field.i18nLabel || "";
+            if (/声明|同意|条款|授权|承诺|验证码/.test(label) || item.field.reason === "confirm_source") return 0;
+            if (required.has(item.field.selector ?? "")) return 1;
+            return item.reason === "缺少简历数据" ? 3 : 2;
+          };
+          reviews.sort((left, right) => priority(left) - priority(right));
           const unmatched = [...needsReview.values()].filter((item) => item.reason === "无法匹配").length;
           setDesc(CTA_DESC_DEFAULT);
           if (written > 0) markCtaDone();
@@ -1015,30 +1041,33 @@ function render() {
             <div class="fill-review-header" role="status">
               <span class="fill-review-mark${written ? " is-success" : ""}" aria-hidden="true">${written ? "✓" : "–"}</span>
               <div>
-                <h2>已填 <strong>${written}</strong> 项</h2>
-                <p>已保留 ${retained.size} · 无法匹配 ${unmatched} · 缺少数据 ${missing.size}</p>
+                <h2>填写完成 · ${reviews.length ? `${reviews.length} 项待核对` : "无需核对"}</h2>
+                <p>已填 ${written} 项 · 已保留 ${retained.size} 项</p>
+                ${reviews.length ? `<p>无法匹配 ${unmatched} · 缺少简历数据 ${missing} · 其他待核对 ${reviews.length-missing-unmatched}</p>` : ""}
               </div>
             </div>
           `));
 
           if (needsReview.size) {
-            const details = document.createElement("details");
+            const details = document.createElement("div");
             details.className = "fill-review-fields";
-            const summary = document.createElement("summary");
-            summary.className = "fill-review-toggle";
-            const heading = document.createElement("span");
-            heading.textContent = `${needsReview.size} 项需要核对`;
-            const toggleLabel = document.createElement("span");
-            toggleLabel.className = "fill-review-toggle-label";
-            toggleLabel.textContent = "展开";
-            summary.append(heading, toggleLabel);
-            details.append(summary);
-            details.addEventListener("toggle", () => {
-              toggleLabel.textContent = details.open ? "收起" : "展开";
+            details.id = "fill-review-items";
+            details.hidden = true;
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "fill-review-open";
+            toggle.textContent = "查看待核对项";
+            toggle.setAttribute("aria-expanded", "false");
+            toggle.setAttribute("aria-controls", details.id);
+            toggle.addEventListener("click", () => {
+              details.hidden = !details.hidden;
+              toggle.textContent = details.hidden ? "查看待核对项" : "收起清单";
+              toggle.setAttribute("aria-expanded", String(!details.hidden));
             });
+            ctaNote.querySelector(".fill-review-header")?.append(toggle);
             const list = document.createElement("ul");
             list.className = "fill-review-list";
-            for (const { field, reason } of needsReview.values()) {
+            for (const { field, reason } of reviews) {
               const row = document.createElement("li");
               row.className = "fill-review-row";
               const label = (field.selector && ar.fieldLabels?.[field.selector]) || field.i18nLabel ||
@@ -1047,7 +1076,7 @@ function render() {
               const name = document.createElement("strong");
               name.textContent = label;
               const explanation = document.createElement("span");
-              explanation.textContent = reason;
+              explanation.textContent = (required.has(field.selector ?? "") ? "必填 · " : "") + reason;
               copy.append(name, explanation);
               row.append(copy);
               const frameId = ar.frameId;
@@ -1071,7 +1100,7 @@ function render() {
             ctaNote.append(details);
           }
 
-          const resultNotes = fillResultNotes(degradedHint);
+          const resultNotes = fillResultNotes(degradedHint).filter(note => /先选|加载|超时|网络/.test(note));
           if (resultNotes.length || retry) {
             const footer = document.createElement("div");
             footer.className = "fill-review-footer";
@@ -1130,7 +1159,7 @@ function render() {
           (snap.status === "RUNNING" || snap.status === "PENDING") &&
           snap.partialResult?.assignments?.length
         ) {
-          void applyPartialResult(snap.partialResult);
+          void applyPartialResult(reviewPlan(snap.partialResult, reviewFields, draft));
         }
 
         // 本地看门狗：超过 ~120s 仍未终态，明确提示而不是让界面干等

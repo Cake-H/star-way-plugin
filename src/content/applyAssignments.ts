@@ -3232,6 +3232,46 @@ async function applyDropdownAssignment(a: PluginFieldAssignmentDto): Promise<boo
     return applyOneAssignmentCore({ ...a, interactionMode: null });
   }
   let ctrl = resolved;
+  const shell = ctrl.closest<HTMLElement>(".mtd-select");
+  if (shell && /^工作类型[：:*＊\s]*$/.test(a.labelText?.trim() ?? "")) {
+    // 接口可返回简历枚举；固定菜单只接受站点提供的选项。
+    const canonical = (text: string) => {
+      const key = text.trim().toUpperCase().replace(/[-_\s]/g, "");
+      if (["FULLTIME", "全职", "正式"].includes(key)) return "FULLTIME";
+      if (["INTERN", "INTERNSHIP", "实习"].includes(key)) return "INTERN";
+      if (["PARTTIME", "兼职"].includes(key)) return "PARTTIME";
+      if (["OUTSOURCE", "OUTSOURCED", "OUTSOURCING", "外包"].includes(key)) return "OUTSOURCE";
+      return key;
+    };
+    const expected = canonical(val);
+    if (!expected) return false;
+    const committed = mtdSelectCommittedText(ctrl);
+    if (committed) {
+      if (canonical(committed) !== expected) return false;
+      markFilled(ctrl);
+      return true;
+    }
+    if (ctrl.disabled || shell.classList.contains("mtd-select-disabled")) return false;
+    const choice = () => collectVisibleOptions(ctrl).find(node =>
+      node.getBoundingClientRect().height > 0 &&
+      !node.closest('[aria-disabled="true"], .mtd-dropdown-menu-item-disabled, [disabled]') &&
+      canonical(optionText(node)) === expected);
+    try {
+      await openDropdownHost(shell, ctrl);
+      if (!await waitForCondition(() => !!choice(), { timeoutMs: 1200 })) return false;
+      const option = choice();
+      if (!option) return false;
+      await humanClick(option);
+    } finally {
+      forceCloseMtdSelectPopups();
+    }
+    return waitForCondition(() => {
+      const live = resolveNativeFillElement(resolveAssignmentTarget(a));
+      if (!(live instanceof HTMLInputElement) || canonical(mtdSelectCommittedText(live) ?? "") !== expected) return false;
+      markFilled(live);
+      return true;
+    }, { timeoutMs: 800 });
+  }
   const isWorkYears = a.clientFieldKey === "job.workYears" ||
     /工作(?:年限|经验)/.test(a.labelText || "");
 

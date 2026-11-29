@@ -396,6 +396,8 @@ function countNumberedModuleTitlesInScope(scope: Element, signal: string): numbe
 
 function estimateExistingModuleRows(scope: Element | null, signal: string): number {
   if (!scope) return 0;
+  if (signal === "competition" && scope.matches(".honor_edit.model_edit"))
+    return scope.querySelectorAll(":scope > .model_list > .modal_form").length;
   if (scope.matches("[id][class*=gridContainer___]")) return scope.querySelectorAll("[class*=formGroupItem___]").length;
   return Math.max(
     countIndexedEntriesFromDataFormFieldIds(scope, signal),
@@ -405,6 +407,10 @@ function estimateExistingModuleRows(scope: Element | null, signal: string): numb
 }
 
 function findScopeForSectionGroup(grp: (typeof SECTION_TITLE_GROUPS)[number]): Element | null {
+  if (grp.signal === "competition") {
+    const honor = document.querySelector(".honor_edit.model_edit");
+    if (honor?.querySelector(":scope > .model_title")?.textContent?.trim() === "荣誉") return honor;
+  }
   for (const needle of grp.needles) {
     const s = findSectionScopeForTitleDeep(needle);
     if (s) return s;

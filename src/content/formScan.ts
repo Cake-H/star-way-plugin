@@ -1796,6 +1796,18 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
 
       const dto = snapshotFieldDto(el, compoundSegment ?? undefined);
       if (!dto || seen.has(dto.selector)) continue;
+      const honorRow = el.closest(".honor_edit.model_edit > .model_list > .modal_form");
+      if (honorRow) {
+        const label = el.closest(".mtd-form-item")?.querySelector(".mtd-form-item-body > .label")
+          ?.textContent?.replace(/[*＊\s:：]/g, "");
+        const leaf = label === "荣誉名称" ? "awardName" : label === "荣誉描述" ? "description" : undefined;
+        const section = honorRow.closest(".honor_edit")!;
+        const index = Array.from(section.querySelectorAll(":scope > .model_list > .modal_form")).indexOf(honorRow);
+        if (leaf && index >= 0) {
+          dto.labelText = label;
+          dto.clientFieldKey = `award.${index}.${leaf}`;
+        }
+      }
       seen.add(dto.selector);
       fields.push(dto);
     } catch {
@@ -1826,6 +1838,14 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
   // 单选/多选组先折叠成 radiogroup 语义字段，再做题面去重（否则同组成员会被当重复题面丢掉）
   const collapsed = collapseCheckableGroups(fields);
   const deduped = dedupeSnapshotFieldsByLabel(collapsed);
+  for (const field of deduped) {
+    const control = querySelectorDeep(document, field.selector);
+    const row = control?.closest(".ant-form-item,.mtd-form-item,.ud-formily-item,.aui-form-item,[class*='fieldItem___'],[class*='apply-field-']");
+    field.required = !!(control?.closest("[required],[aria-required=true]") ||
+      row?.matches(".is-required,.mtd-form-item-required") ||
+      row?.querySelector(".ant-form-item-required,[aria-required=true],[class*='label-required'],[class*='required-mark']") ||
+      row?.querySelector("[class*='filedName___']")?.textContent?.includes("*"));
+  }
 
   return {
     pageUrl: location.href,

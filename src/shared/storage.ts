@@ -75,6 +75,7 @@ export async function clearAuth(): Promise<void> {
 export async function clearResumeSession(): Promise<void> {
   await chrome.storage.local.remove([
     K.resumeCache,
+    "resumeCacheVersion",
     K.resumeListCache,
     K.selectedResumeId,
   ]);
@@ -92,8 +93,8 @@ export async function getResumeCache(): Promise<ResumePayload | null> {
   return (v[K.resumeCache] as ResumePayload) ?? null;
 }
 
-export async function setResumeCache(data: ResumePayload): Promise<void> {
-  await chrome.storage.local.set({ [K.resumeCache]: data });
+export async function setResumeCache(data: ResumePayload, resumeId: string, updatedAt: string | null): Promise<void> {
+  await chrome.storage.local.set({ [K.resumeCache]: data, resumeCacheVersion: { resumeId, updatedAt } });
 }
 
 export async function getMappings(): Promise<SiteMappingRule[]> {
