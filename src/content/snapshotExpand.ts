@@ -572,6 +572,38 @@ async function expandJdSections(counts: Map<string, number>): Promise<void> {
   await expandType("skill", "外语语种", cap("language"));
 }
 
+// 小红书把工作与实习放在同一列表，添加按钮只写「添加实习经历」。
+async function expandXhsEmployment(workCount: number): Promise<boolean> {
+  if (location.hostname !== "job.xiaohongshu.com") return false;
+  const findSection = () => Array.from(document.querySelectorAll<HTMLElement>("form.ant-form > div"))
+    .find(section => section.firstElementChild?.textContent?.trim() === "工作/实习经历");
+  if (!findSection()) return false;
+  const rowCount = () => {
+    const ids = findSection()?.querySelectorAll("[id^='form_item_resumeVo_resumeEmploymentInfo_']") ?? [];
+    const indices = new Set<string>();
+    for (const el of ids) {
+      const index = /^form_item_resumeVo_resumeEmploymentInfo_(\d+)_/.exec(el.id)?.[1];
+      if (index !== undefined) indices.add(index);
+    }
+    return indices.size;
+  };
+  const target = Math.min(Math.floor(workCount), MAX_EXPAND_ROWS_PER_SIGNAL);
+  let rows = rowCount();
+  while (rows < target) {
+    const button = Array.from(findSection()?.querySelectorAll("button") ?? [])
+      .find(el => el.textContent?.trim() === "添加实习经历" && isClickableVisible(el));
+    if (!button) break;
+    safeClick(button);
+    const before = rows;
+    for (let i = 0; i < 15 && rows <= before; i++) {
+      await sleep(100);
+      rows = rowCount();
+    }
+    if (rows <= before) break;
+  }
+  return true;
+}
+
 async function waitForModuleRows(scope: Element, signal: string, before: number): Promise<number> {
   const deadline = Date.now() + 1500;
   while (Date.now() < deadline && scope.isConnected) {
@@ -647,8 +679,10 @@ export async function expandResumeSectionsBeforeSnapshot(
     return;
   }
 
+  const handledEmployment = await expandXhsEmployment(counts.get("work") ?? 0);
   const usedButtons = new Map<HTMLElement, string>();
   for (const grp of SECTION_TITLE_GROUPS) {
+    if (handledEmployment && (grp.signal === "work" || grp.signal === "internship")) continue;
     const want = Math.min(Math.floor(counts.get(grp.signal) ?? 0), MAX_EXPAND_ROWS_PER_SIGNAL);
     if (want <= 0 || spent >= totalBudget) continue;
     let scope = findScopeForSectionGroup(grp);

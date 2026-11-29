@@ -5,7 +5,7 @@ import {
   dedupeSnapshotFieldsByLabel,
   rememberSnapshotFieldTarget,
 } from "./formModule";
-import { pickPrimaryWritableControl, resolveNativeFillElement } from "./applyAssignments";
+import { isMtdResidenceCity, mtdSelectCommittedText, pickPrimaryWritableControl, resolveNativeFillElement } from "./applyAssignments";
 import {
   encodeShadowSelector,
   pathWithinShadowRoot,
@@ -1291,6 +1291,7 @@ export async function enrichSnapshotWithDropdownSamples(
       continue;
     }
     if (!(matched instanceof HTMLElement)) continue;
+    if (f.currentValue && isMtdResidenceCity(matched)) continue;
     if (matched.matches(".ant-select-selection[role='combobox']") && matched.closest("[class*='fieldItem___']") &&
         !matched.querySelector("input") && !f.currentValue) {
       probes++;
@@ -1411,7 +1412,9 @@ function snapshotFieldDto(
           ? el.checked
             ? el.value || "on"
             : ""
-          : (el as HTMLInputElement | HTMLTextAreaElement).value?.slice(0, 500) ?? "",
+          : el instanceof HTMLInputElement && isMtdResidenceCity(el)
+            ? mtdSelectCommittedText(el) ?? ""
+            : (el as HTMLInputElement | HTMLTextAreaElement).value?.slice(0, 500) ?? "",
     visible: true,
     dataFormFieldId,
     i18nLabel,
@@ -1796,6 +1799,10 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
 
       const dto = snapshotFieldDto(el, compoundSegment ?? undefined);
       if (!dto || seen.has(dto.selector)) continue;
+      if (location.hostname === "job.xiaohongshu.com") {
+        const department = /^form_item_resumeVo_resumeEmploymentInfo_(\d+)_department$/.exec(el.id);
+        if (department) dto.clientFieldKey = `work.${department[1]}.department`;
+      }
       const honorRow = el.closest(".honor_edit.model_edit > .model_list > .modal_form");
       if (honorRow) {
         const label = el.closest(".mtd-form-item")?.querySelector(".mtd-form-item-body > .label")
@@ -1815,6 +1822,23 @@ export function collectPageFormSnapshot(): PluginPageFormSnapshotDto {
     }
   }
 
+  // Ant hides the search input; its visible single-select shell owns the committed label.
+  if (location.hostname === "job.xiaohongshu.com") {
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[role=combobox][id$="_jobNature"]')) {
+      const index = /^form_item_resumeVo_resumeEmploymentInfo_(\d+)_jobNature$/.exec(input.id)?.[1];
+      const shell = input.closest<HTMLElement>(".ant-select");
+      if (!index || !shell || !isVisible(shell) || input.disabled || shell.classList.contains("ant-select-disabled")) continue;
+      const selector = `.ant-select:has(#${CSS.escape(input.id)})`;
+      rememberSnapshotFieldTarget(selector, shell);
+      const existing = fields.find(f => f.id === input.id);
+      const field = { selector, labelText: "工作性质", visible: true, tagName: "div",
+        interactionMode: "single_select", clientFieldKey: `work.${index}.employmentNature`,
+        currentValue: shell.querySelector(".ant-select-selection-item")?.textContent?.trim() ?? "" };
+      if (existing) Object.assign(existing, field);
+      else if (fields.length < MAX_FIELDS) fields.push(field);
+      seen.add(selector);
+    }
+  }
   // JD's older Ant controls often expose only the visible combobox, without a writable input.
   for (const el of document.querySelectorAll<HTMLElement>("[class*='fieldItem___'] .ant-select-selection[role='combobox']")) {
     if (fields.length >= MAX_FIELDS || !isVisible(el) || el.closest(".ant-select-disabled")) continue;

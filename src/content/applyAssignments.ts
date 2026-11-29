@@ -2081,7 +2081,13 @@ async function waitForFieldCommitted(
  * 出现「框里有字但没真正选中」。提交后 MTD 清空 input、把值渲染到
  * .mtd-select-filter-label（占位态带 -hint 后缀），所以 label 非占位才算数。
  */
-function mtdSelectCommittedText(ctrl: HTMLInputElement): string | null {
+export function isMtdResidenceCity(ctrl: Element): boolean {
+  if (!ctrl.closest(".mtd-select")) return false;
+  const label = ctrl.closest(".mtd-form-item")?.querySelector(".label")?.textContent;
+  return /^当前居住城市[：:*＊\s]*$/.test(label?.trim() ?? "");
+}
+
+export function mtdSelectCommittedText(ctrl: HTMLInputElement): string | null {
   const host = ctrl.closest(".mtd-select");
   if (!(host instanceof HTMLElement)) return null;
   const label = host.querySelector(".mtd-select-filter-label");
@@ -2150,6 +2156,10 @@ function dropdownShowsExpected(
   }
   const shown = normLabelText(comboboxCommittedText(ctrl));
   if (!shown) return false;
+  if (isMtdResidenceCity(ctrl)) {
+    const city = normLabelText(expected);
+    if (city.length >= 2 && (shown === city + "市" || city === shown + "市")) return true;
+  }
   if (isWorkYears) {
     const count = (value: string) => normLabelText(value).match(/^(\d+)\s*(?:年)?$/)?.[1];
     const expectedCount = count(expected);
@@ -4124,6 +4134,30 @@ export async function applyOneAssignmentAsync(
     return false;
   }
   const jd = resolveAssignmentTarget(a);
+  if (location.hostname === "job.xiaohongshu.com" && jd instanceof HTMLElement && jd.matches(".ant-select") &&
+      /^work\.\d+\.employmentNature$/.test(a.clientFieldKey ?? "")) {
+    const input = jd.querySelector<HTMLInputElement>("input[aria-controls]");
+    const trigger = jd.querySelector<HTMLElement>(".ant-select-selector");
+    const value = a.value?.trim();
+    if (!input || !trigger || !value || input.disabled || jd.classList.contains("ant-select-disabled")) return false;
+    const selected = () => jd.querySelector(".ant-select-selection-item")?.textContent?.trim();
+    if (selected()) return selected() === value;
+    const option = () => {
+      const menu = document.getElementById(input.getAttribute("aria-controls") ?? "")?.closest(".ant-select-dropdown");
+      return Array.from(menu?.querySelectorAll<HTMLElement>(".ant-select-item-option:not(.ant-select-item-option-disabled)") ?? [])
+        .find(o => o.getBoundingClientRect().height > 0 && o.textContent?.trim() === value);
+    };
+    try {
+      if (input.getAttribute("aria-expanded") !== "true") await humanClick(trigger);
+      if (!await waitForCondition(() => !!option(), {timeoutMs: 900})) return false;
+      const target = option();
+      if (!target) return false;
+      await humanClick(target);
+      return await waitForCondition(() => selected() === value, {timeoutMs: 700});
+    } finally {
+      if (input.getAttribute("aria-expanded") === "true") dismissClassicPanel();
+    }
+  }
   if (!a.subAssignments?.length && jd instanceof HTMLInputElement && jd.closest("[class*='fieldItem___']")) {
     if (jd.matches(".ant-calendar-picker-input")) {
       const parts = parseIsoLikeDate(a.value ?? "");
